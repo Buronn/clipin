@@ -193,9 +193,11 @@ WASAPI reports, so audio and video stay in sync.
 
 Clipin checks `https://api.github.com/repos/Buronn/clipin/releases/latest`
 once a day (can be turned off in Settings > Updates). When a newer version
-exists it shows a notification; clicking it, or "Install" in the tray menu,
-downloads `clipin.exe`, verifies it against the `clipin.exe.sha256` of the
-release, swaps it in place of the running executable and restarts.
+exists, an "Update" button appears at the bottom of the settings sidebar
+(the tray menu also offers it). It downloads `clipin.exe` with a progress
+bar, verifies it against the `clipin.exe.sha256` of the release, swaps it in
+place of the running executable and restarts, opening the settings again to
+show the result. Updates never show desktop notifications.
 
 Releases are built by GitHub Actions: pushing a tag `vX.Y.Z` that matches
 the version in `Cargo.toml` runs `.github/workflows/release.yml`, which

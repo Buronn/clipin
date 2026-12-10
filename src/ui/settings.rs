@@ -73,19 +73,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindow, KillTimer, LoadCursorW, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
     PostMessageW, RegisterClassExW, SM_CXICON, SM_CXSCREEN, SM_CXSMICON, SM_CYSCREEN, SW_HIDE,
     SW_SHOW, SW_SHOWNORMAL, SendMessageW, SetCaretPos, SetCursor, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, ShowWindow, TPM_RETURNCMD, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_GETFONT, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_NCPAINT, WM_NOTIFY, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_SETTINGCHANGE,
-    WM_TIMER, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VSCROLL,
+    SetWindowLongPtrW, SetWindowTextW, ShowWindow, TPM_RETURNCMD, TrackPopupMenu, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_GETFONT, WM_HSCROLL, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCPAINT, WM_NOTIFY, WM_PAINT, WM_SETCURSOR, WM_SETICON,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use super::icon::{self, IconState};
 use super::theme;
 use super::util::{self, scale};
-use super::{WM_APP_CHECK_UPDATE, WM_APP_SETTINGS_APPLY, WM_APP_SETTINGS_DONE};
+use super::{
+    WM_APP_CHECK_UPDATE, WM_APP_INSTALL_UPDATE, WM_APP_SETTINGS_APPLY, WM_APP_SETTINGS_DONE,
+};
 use crate::audio::Meter;
 use crate::audio::capture::SourceKind;
 use crate::audio::{aac, devices};
@@ -111,6 +113,7 @@ const ID_CHECK_NOW: i32 = 106;
 const ID_RELEASE_NOTES: i32 = 107;
 const ID_REFRESH: i32 = 108;
 const ID_APPLY: i32 = 109;
+const ID_UPDATE: i32 = 110;
 /// Toggles use ids from here up.
 const ID_TOGGLE_BASE: i32 = 200;
 
@@ -281,6 +284,15 @@ const FOOTER_BUTTON_W: i32 = 100;
 const NAV_TOP: i32 = 110;
 /// Logo in the sidebar.
 const LOGO: i32 = 28;
+/// The update box, at the bottom of the sidebar.
+const UPDATE_BOX_X: i32 = 12;
+const UPDATE_BOX_W: i32 = SIDEBAR_W - 24;
+const UPDATE_BOX_BOTTOM: i32 = CLIENT_H - 14;
+
+/// Top of the update box: taller when it has a button or a progress bar.
+const fn update_box_top(full: bool) -> i32 {
+    UPDATE_BOX_BOTTOM - if full { 118 } else { 72 }
+}
 const NAV_H: i32 = 40;
 const CARD_PAD: i32 = 18;
 const CARD_GAP: i32 = 4;
@@ -533,6 +545,9 @@ struct Settings {
     base: Config,
     page: Page,
     hover: Option<usize>,
+    /// The update state shown in the sidebar, and its button.
+    update_phase: update::Phase,
+    update_button: HWND,
     tracking_mouse: bool,
     texts: Vec<Text>,
     cards: Vec<Card>,
@@ -679,6 +694,7 @@ pub fn open(input: Input) -> Result<()> {
     OPEN_HWND.with(|cell| cell.set(hwnd.0 as isize));
     with_state(|s| {
         s.apply_theme();
+        s.poll_update();
         s.show_page(Page::Capture);
     });
     unsafe {
@@ -1295,7 +1311,11 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
         TOGGLE_W + 44,
     );
     let check_updates = b.toggle(&slot, config.check_updates)?;
-    let slot = b.row("Check now", "The result is shown as a notification.", 130);
+    let slot = b.row(
+        "Check now",
+        "The result appears at the bottom of the sidebar.",
+        130,
+    );
     b.button(
         "Check now",
         slot.x(130),
@@ -1326,6 +1346,16 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
         32,
         ID_APPLY,
     )?;
+    // The update button of the sidebar; shown when there is an update.
+    let update_button = b.push_button(
+        "Update",
+        UPDATE_BOX_X + 12,
+        update_box_top(true) + 74,
+        UPDATE_BOX_W - 24,
+        32,
+        ID_UPDATE,
+    )?;
+    page_controls.retain(|(_, h)| *h != update_button);
     // Footer buttons are not tied to a page.
     let footer = [save, cancel, apply];
     page_controls.retain(|(_, h)| !footer.contains(h));
@@ -1354,6 +1384,8 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
         base: config,
         page: Page::Capture,
         hover: None,
+        update_phase: update::Phase::Idle,
+        update_button,
         tracking_mouse: false,
         texts,
         cards,
@@ -2113,6 +2145,7 @@ impl Settings {
     // Live state ----------------------------------------------------------
 
     fn on_timer(&mut self) {
+        self.poll_update();
         let slow = self.ticks.is_multiple_of(SLOW_TICKS);
         self.ticks = self.ticks.wrapping_add(1);
         if self.page != Page::Capture {
@@ -2675,6 +2708,7 @@ impl Settings {
             false,
         );
         self.draw_state_pill(hdc);
+        self.draw_update_box(hdc);
 
         for (i, (page, label, glyph)) in PAGES.iter().enumerate() {
             let r = self.scaled(self.nav_rect(i));
@@ -2727,6 +2761,175 @@ impl Settings {
             TEXT_SECONDARY,
             false,
         );
+    }
+
+    /// Follows the update state: button, texts and progress bar.
+    fn poll_update(&mut self) {
+        let phase = update::phase();
+        if phase == self.update_phase {
+            return;
+        }
+        self.update_phase = phase;
+        let label = match &self.update_phase {
+            update::Phase::Available(version) => Some(format!("Update to {version}")),
+            update::Phase::Failed { retry: true, .. } => Some("Try again".to_string()),
+            _ => None,
+        };
+        unsafe {
+            match label {
+                Some(label) => {
+                    let _ = SetWindowTextW(self.update_button, &HSTRING::from(label));
+                    let _ = InvalidateRect(Some(self.update_button), None, false);
+                    let _ = ShowWindow(self.update_button, SW_SHOW);
+                }
+                None => {
+                    let _ = ShowWindow(self.update_button, SW_HIDE);
+                }
+            }
+            let area = self.scaled(rect(
+                0,
+                update_box_top(true) - 2,
+                SIDEBAR_W,
+                UPDATE_BOX_BOTTOM - update_box_top(true) + 4,
+            ));
+            let _ = InvalidateRect(Some(self.hwnd), Some(&area), false);
+        }
+    }
+
+    /// The update box of the sidebar: what is going on with updates, the
+    /// download progress, and (as a control) the button to update.
+    fn draw_update_box(&self, hdc: HDC) {
+        use update::Phase;
+        let (title, title_color, text, progress, full) = match &self.update_phase {
+            Phase::Idle => return,
+            Phase::Checking => (
+                "Updates".to_string(),
+                TEXT,
+                "Checking for updates...".to_string(),
+                None,
+                false,
+            ),
+            Phase::UpToDate => (
+                "Up to date".to_string(),
+                TEXT,
+                format!("Version {} is the latest.", update::CURRENT_VERSION),
+                None,
+                false,
+            ),
+            Phase::Updated(version) => (
+                "Updated".to_string(),
+                ACCENT_TEXT,
+                format!("Clipin was updated to version {version}."),
+                None,
+                false,
+            ),
+            Phase::Available(version) => (
+                "Update available".to_string(),
+                ACCENT_TEXT,
+                format!("Version {version} is ready to install."),
+                None,
+                true,
+            ),
+            Phase::Downloading {
+                version,
+                received,
+                total,
+            } => {
+                let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+                let (text, fraction) = match total {
+                    Some(total) if *total > 0 => {
+                        let fraction = (*received as f64 / *total as f64).clamp(0.0, 1.0);
+                        (
+                            format!(
+                                "Downloading... {:.0}% ({:.1} of {:.1} MB)",
+                                fraction * 100.0,
+                                mb(*received),
+                                mb(*total)
+                            ),
+                            fraction,
+                        )
+                    }
+                    _ => (format!("Downloading... {:.1} MB", mb(*received)), 0.0),
+                };
+                (
+                    format!("Updating to {version}"),
+                    ACCENT_TEXT,
+                    text,
+                    Some(fraction),
+                    true,
+                )
+            }
+            Phase::Restarting(version) => (
+                format!("Updating to {version}"),
+                ACCENT_TEXT,
+                "Installed. Restarting Clipin...".to_string(),
+                Some(1.0),
+                true,
+            ),
+            Phase::Failed { message, retry } => (
+                if *retry {
+                    "Update failed"
+                } else {
+                    "Could not check"
+                }
+                .to_string(),
+                WARNING,
+                message.clone(),
+                None,
+                true,
+            ),
+        };
+
+        let d = |v: i32| scale(v, self.dpi);
+        let top = update_box_top(full);
+        let area = self.scaled(rect(
+            UPDATE_BOX_X,
+            top,
+            UPDATE_BOX_W,
+            UPDATE_BOX_BOTTOM - top,
+        ));
+        round_rect(hdc, area, d(10), BACKGROUND, Some(CARD_BORDER));
+        let inner =
+            |dy: i32, h: i32| self.scaled(rect(UPDATE_BOX_X + 12, top + dy, UPDATE_BOX_W - 24, h));
+        draw_text(
+            hdc,
+            inner(10, 22),
+            &title,
+            self.fonts.section,
+            title_color,
+            false,
+        );
+        // Room for the text: down to the button or the progress bar.
+        let button_shown = matches!(
+            self.update_phase,
+            Phase::Available(_) | Phase::Failed { retry: true, .. }
+        );
+        let text_h = if button_shown || progress.is_some() {
+            36
+        } else if full {
+            72
+        } else {
+            30
+        };
+        draw_wrapped(
+            hdc,
+            inner(34, text_h),
+            &text,
+            self.fonts.small,
+            TEXT_SECONDARY,
+        );
+        if let Some(fraction) = progress {
+            let track = inner(84, 8);
+            round_rect(hdc, track, d(8), METER_TRACK, None);
+            let width = ((track.right - track.left) as f64 * fraction).round() as i32;
+            if width > 0 {
+                let bar = RECT {
+                    right: track.left + width.max(d(8)),
+                    ..track
+                };
+                round_rect(hdc, bar, d(8), ACCENT, None);
+            }
+        }
     }
 
     /// Text, text color and background of the recording-state pill.
@@ -2979,7 +3182,8 @@ impl Settings {
         let disabled = state & ODS_DISABLED.0 != 0;
         let focus = state & ODS_FOCUS.0 != 0 && state & ODS_NOFOCUSRECT.0 == 0;
         let hover = unsafe { GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) } != 0;
-        let primary = item.CtlID as i32 == IDOK.0;
+        let id = item.CtlID as i32;
+        let primary = id == IDOK.0 || id == ID_UPDATE;
         let (background, border, text) = if disabled {
             (ROW, CARD_BORDER, TEXT_SECONDARY)
         } else if primary {
@@ -3020,6 +3224,10 @@ impl Settings {
             y: (r.top + r.bottom) / 2,
         };
         let _ = unsafe { ScreenToClient(self.hwnd, &mut center) };
+        if center.x < scale(SIDEBAR_W, self.dpi) {
+            // The update box of the sidebar.
+            return BACKGROUND;
+        }
         if center.y >= scale(CLIENT_H - FOOTER_H, self.dpi) {
             return CARD;
         }
@@ -3649,6 +3857,13 @@ unsafe extern "system" fn settings_proc(
                     .flatten()
                     .map(Action::Message)
                     .unwrap_or(Action::None)
+            } else if id == ID_UPDATE {
+                if let Some(owner) = with_state(|s| s.owner) {
+                    let _ = unsafe {
+                        PostMessageW(Some(owner), WM_APP_INSTALL_UPDATE, WPARAM(0), LPARAM(0))
+                    };
+                }
+                Action::None
             } else if id == ID_CHECK_NOW {
                 if let Some(owner) = with_state(|s| s.owner) {
                     let _ = unsafe {

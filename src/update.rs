@@ -7,6 +7,8 @@
 //! place, and the new process deletes the old file once this one exits.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -14,10 +16,10 @@ use serde::Deserialize;
 use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders,
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetTimeouts,
+    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetTimeouts,
 };
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
@@ -35,6 +37,55 @@ const MAX_DOWNLOAD: usize = 64 * 1024 * 1024;
 pub const AFTER_UPDATE_FLAG: &str = "--after-update";
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Flag after the process id: open the settings window once running.
+pub const SHOW_SETTINGS_FLAG: &str = "--show-settings";
+
+/// Where the update stands, as shown in the settings window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Phase {
+    /// Nothing to show.
+    #[default]
+    Idle,
+    /// A check asked for by the user is running.
+    Checking,
+    UpToDate,
+    Available(String),
+    Downloading {
+        version: String,
+        received: u64,
+        /// None when the server does not say the size.
+        total: Option<u64>,
+    },
+    /// Installed; the new version is starting.
+    Restarting(String),
+    Failed {
+        message: String,
+        /// Whether there is an update to try again.
+        retry: bool,
+    },
+    /// This process is the version just installed.
+    Updated(String),
+}
+
+static PHASE: Mutex<Phase> = Mutex::new(Phase::Idle);
+static SHOW_SETTINGS: AtomicBool = AtomicBool::new(false);
+
+pub fn phase() -> Phase {
+    PHASE.lock().map(|p| p.clone()).unwrap_or_default()
+}
+
+pub fn set_phase(phase: Phase) {
+    if let Ok(mut current) = PHASE.lock() {
+        *current = phase;
+    }
+}
+
+/// Whether this process was started by an update made from the settings
+/// window, which then opens again to show the result. Returns true once.
+pub fn take_show_settings() -> bool {
+    SHOW_SETTINGS.swap(false, Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug)]
 pub struct Release {
@@ -63,7 +114,7 @@ struct GithubAsset {
 /// Asks GitHub for the latest release. Returns it only if it is newer than
 /// this build and carries the executable and its checksum.
 pub fn check() -> Result<Option<Release>> {
-    let (status, body) = http_request(LATEST_RELEASE, "application/vnd.github+json")?;
+    let (status, body) = http_request(LATEST_RELEASE, "application/vnd.github+json", None)?;
     if status == 404 {
         // No release has been published yet.
         return Ok(None);
@@ -96,11 +147,16 @@ pub fn check() -> Result<Option<Release>> {
 
 /// Downloads and verifies the release, then replaces the running
 /// executable and starts the new version. The caller must exit right after.
-pub fn install(release: &Release) -> Result<()> {
+pub fn install(release: &Release, progress: impl Fn(u64, Option<u64>)) -> Result<()> {
     let checksum_text = http_get(&release.checksum_url, "application/octet-stream")?;
     let expected = parse_checksum(&String::from_utf8_lossy(&checksum_text))
         .context("the release checksum file is malformed")?;
-    let exe = http_get(&release.exe_url, "application/octet-stream")?;
+    let (status, exe) = http_request(
+        &release.exe_url,
+        "application/octet-stream",
+        Some(&progress),
+    )?;
+    check_status(status, &release.exe_url)?;
     let actual = hex(&sha256(&exe)?);
     if actual != expected {
         bail!("the downloaded file is corrupt (checksum mismatch)");
@@ -123,6 +179,7 @@ pub fn install(release: &Release) -> Result<()> {
     std::process::Command::new(&current)
         .arg(AFTER_UPDATE_FLAG)
         .arg(std::process::id().to_string())
+        .arg(SHOW_SETTINGS_FLAG)
         .spawn()
         .context("cannot start the new version")?;
     log_info!("updated to {}; restarting", release.version);
@@ -131,7 +188,9 @@ pub fn install(release: &Release) -> Result<()> {
 
 /// Run by the new version: waits for the previous process to exit and
 /// removes its executable.
-pub fn finish(previous_pid: Option<u32>) {
+pub fn finish(previous_pid: Option<u32>, show_settings: bool) {
+    set_phase(Phase::Updated(CURRENT_VERSION.to_string()));
+    SHOW_SETTINGS.store(show_settings, Ordering::Relaxed);
     if let Some(pid) = previous_pid
         && let Ok(handle) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }
     {
@@ -232,7 +291,7 @@ impl Drop for Handle {
 
 /// HTTPS GET that must succeed.
 fn http_get(url: &str, accept: &str) -> Result<Vec<u8>> {
-    let (status, body) = http_request(url, accept)?;
+    let (status, body) = http_request(url, accept, None)?;
     check_status(status, url)?;
     Ok(body)
 }
@@ -248,7 +307,11 @@ fn check_status(status: u32, url: &str) -> Result<()> {
 
 /// HTTPS GET following redirects (GitHub serves assets from another host).
 /// Returns the final status code and the body.
-fn http_request(url: &str, accept: &str) -> Result<(u32, Vec<u8>)> {
+fn http_request(
+    url: &str,
+    accept: &str,
+    progress: Option<&dyn Fn(u64, Option<u64>)>,
+) -> Result<(u32, Vec<u8>)> {
     let rest = url
         .strip_prefix("https://")
         .ok_or_else(|| anyhow!("only https URLs are allowed: {url}"))?;
@@ -321,6 +384,25 @@ fn http_request(url: &str, accept: &str) -> Result<(u32, Vec<u8>)> {
         return Ok((status, Vec::new()));
     }
 
+    let mut length = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let total = unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut length as *mut u32 as *mut _),
+            &mut size,
+            std::ptr::null_mut(),
+        )
+    }
+    .ok()
+    .map(|_| u64::from(length))
+    .filter(|&n| n > 0);
+    if let Some(report) = progress {
+        report(0, total);
+    }
+
     let mut body = Vec::new();
     loop {
         let mut available = 0u32;
@@ -344,6 +426,9 @@ fn http_request(url: &str, accept: &str) -> Result<(u32, Vec<u8>)> {
         body.truncate(start + read as usize);
         if body.len() > MAX_DOWNLOAD {
             bail!("download too large");
+        }
+        if let Some(report) = progress {
+            report(body.len() as u64, total);
         }
     }
     Ok((status, body))
@@ -381,5 +466,31 @@ mod tests {
             hex(&sha256(b"abc").unwrap()),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+}
+
+#[cfg(test)]
+mod network_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// Downloads the published executable and checks that the progress is
+    /// reported along the way. Needs the network: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn download_reports_progress() {
+        let url = "https://github.com/Buronn/clipin/releases/latest/download/clipin.exe";
+        let reports = RefCell::new(Vec::new());
+        let report =
+            |received: u64, total: Option<u64>| reports.borrow_mut().push((received, total));
+        let (status, body) =
+            http_request(url, "application/octet-stream", Some(&report)).expect("download");
+        assert_eq!(status, 200);
+        let reports = reports.into_inner();
+        let (last, total) = *reports.last().expect("some progress");
+        assert!(reports.len() > 2, "only {} reports", reports.len());
+        assert_eq!(last, body.len() as u64);
+        assert_eq!(total, Some(body.len() as u64));
+        println!("{} reports for {} bytes", reports.len(), body.len());
     }
 }

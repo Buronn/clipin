@@ -63,6 +63,8 @@ const WM_APP_SHOW_SETTINGS: u32 = WM_APP + 4;
 const WM_APP_UPDATE: u32 = WM_APP + 5;
 /// Sent by the settings window to check for updates now.
 pub const WM_APP_CHECK_UPDATE: u32 = WM_APP + 6;
+/// Sent by the settings window to download and install the update.
+pub const WM_APP_INSTALL_UPDATE: u32 = WM_APP + 8;
 /// Sent by the settings window: apply its result and keep it open.
 pub const WM_APP_SETTINGS_APPLY: u32 = WM_APP + 7;
 
@@ -92,7 +94,6 @@ enum UpdateEvent {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BalloonAction {
     RevealClip,
-    InstallUpdate,
 }
 
 struct App {
@@ -236,6 +237,10 @@ pub fn run(config: Config, config_path: PathBuf) -> Result<()> {
     unsafe { SetTimer(Some(hwnd), STATUS_TIMER, STATUS_INTERVAL_MS, None) };
     unsafe { SetTimer(Some(hwnd), UPDATE_TIMER, UPDATE_TIMER_MS, None) };
     with_app(|app| app.auto_check_update());
+    if update::take_show_settings() {
+        // Started by an update made from the settings: show the result.
+        let _ = unsafe { PostMessageW(Some(hwnd), WM_APP_SHOW_SETTINGS, WPARAM(0), LPARAM(0)) };
+    }
 
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
@@ -474,6 +479,9 @@ impl App {
         if self.update_busy {
             return;
         }
+        if manual {
+            update::set_phase(update::Phase::Checking);
+        }
         self.update_busy = true;
         let tx = self.update_tx.clone();
         let hwnd = self.hwnd.0 as isize;
@@ -504,17 +512,25 @@ impl App {
             return;
         }
         self.update_busy = true;
-        self.tray.notify(
-            "Updating Clipin",
-            &format!("Downloading version {}...", release.version),
-            false,
-        );
+        update::set_phase(update::Phase::Downloading {
+            version: release.version.clone(),
+            received: 0,
+            total: None,
+        });
         let tx = self.update_tx.clone();
         let hwnd = self.hwnd.0 as isize;
         let spawned = std::thread::Builder::new()
             .name("update-install".into())
             .spawn(move || {
-                let result = update::install(&release).map_err(|e| format!("{e:#}"));
+                let version = release.version.clone();
+                let result = update::install(&release, |received, total| {
+                    update::set_phase(update::Phase::Downloading {
+                        version: version.clone(),
+                        received,
+                        total,
+                    });
+                })
+                .map_err(|e| format!("{e:#}"));
                 let _ = tx.send(UpdateEvent::Installed(result));
                 post(hwnd, WM_APP_UPDATE);
             });
@@ -533,34 +549,35 @@ impl App {
                 UpdateEvent::Checked { manual, result } => match result {
                     Ok(Some(release)) => {
                         log_info!("update available: {}", release.version);
-                        self.balloon = BalloonAction::InstallUpdate;
-                        self.tray.notify(
-                            &format!("Clipin {} is available", release.version),
-                            "Click here or use the tray menu to install it.",
-                            false,
-                        );
+                        update::set_phase(update::Phase::Available(release.version.clone()));
                         self.available_update = Some(release);
                     }
                     Ok(None) => {
                         if manual {
-                            self.tray.notify(
-                                "Clipin is up to date",
-                                &format!("Version {} is the latest.", update::CURRENT_VERSION),
-                                false,
-                            );
+                            update::set_phase(update::Phase::UpToDate);
                         }
                     }
                     Err(e) => {
                         log_warn!("update check failed: {e}");
                         if manual {
-                            self.tray.notify("Could not check for updates", &e, true);
+                            update::set_phase(update::Phase::Failed {
+                                message: e,
+                                retry: false,
+                            });
                         }
                     }
                 },
-                UpdateEvent::Installed(Ok(())) => exit = true,
+                UpdateEvent::Installed(Ok(())) => {
+                    let version = self.available_update.as_ref().map(|r| r.version.clone());
+                    update::set_phase(update::Phase::Restarting(version.unwrap_or_default()));
+                    exit = true;
+                }
                 UpdateEvent::Installed(Err(e)) => {
                     log_error!("update failed: {e}");
-                    self.tray.notify("The update failed", &e, true);
+                    update::set_phase(update::Phase::Failed {
+                        message: e,
+                        retry: true,
+                    });
                 }
             }
         }
@@ -687,7 +704,9 @@ fn show_menu(hwnd: HWND) {
             with_app(|app| app.check_update(true));
         }
         CMD_INSTALL_UPDATE => {
+            // The settings window shows the download.
             with_app(|app| app.install_update());
+            open_settings();
         }
         CMD_EXIT => {
             settings::close();
@@ -723,12 +742,8 @@ unsafe extern "system" fn main_proc(
                 NIN_SELECT | NIN_KEYSELECT | WM_LBUTTONDBLCLK => deferred = Deferred::Settings,
                 NIN_BALLOONUSERCLICK => {
                     let action = with_app(|app| (app.balloon, app.last_clip.clone()));
-                    match action {
-                        Some((BalloonAction::RevealClip, Some(path))) => util::reveal_file(&path),
-                        Some((BalloonAction::InstallUpdate, _)) => {
-                            with_app(|app| app.install_update());
-                        }
-                        _ => {}
+                    if let Some((BalloonAction::RevealClip, Some(path))) = action {
+                        util::reveal_file(&path);
                     }
                 }
                 _ => {}
@@ -784,6 +799,12 @@ unsafe extern "system" fn main_proc(
         }
         WM_APP_CHECK_UPDATE => {
             with_app(|app| app.check_update(true));
+            return LRESULT(0);
+        }
+        WM_APP_INSTALL_UPDATE => {
+            if with_app(|app| app.install_update()).is_none() {
+                repost();
+            }
             return LRESULT(0);
         }
         WM_TIMER if wparam.0 == UPDATE_TIMER => {

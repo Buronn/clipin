@@ -90,7 +90,10 @@ fn main() -> ExitCode {
         }
         Some("--check-update") => check_update(),
         Some(update::AFTER_UPDATE_FLAG) => {
-            update::finish(args.get(1).and_then(|pid| pid.parse().ok()));
+            update::finish(
+                args.get(1).and_then(|pid| pid.parse().ok()),
+                args.get(2).map(String::as_str) == Some(update::SHOW_SETTINGS_FLAG),
+            );
             run_tray()
         }
         Some(other) => {
