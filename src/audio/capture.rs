@@ -109,7 +109,7 @@ impl Timeline {
         let expected = start + self.frames();
         let diff = index - expected;
         let mut skip = 0usize;
-        if diff > MAX_GAP_FRAMES || diff < -MAX_GAP_FRAMES {
+        if !(-MAX_GAP_FRAMES..=MAX_GAP_FRAMES).contains(&diff) {
             // Discontinuity (device restarted, system resumed): start over.
             self.data.clear();
             self.start = Some(index);
@@ -416,11 +416,11 @@ fn run_stream(
                 } else {
                     eCapture
                 };
-                if let Ok(current) = devices::default_device(flow) {
-                    if devices::device_id(&current).ok().as_deref() != Some(device_id) {
-                        log_info!("audio '{}': default device changed", shared.name);
-                        return Ok(());
-                    }
+                if let Ok(current) = devices::default_device(flow)
+                    && devices::device_id(&current).ok().as_deref() != Some(device_id)
+                {
+                    log_info!("audio '{}': default device changed", shared.name);
+                    return Ok(());
                 }
             }
         }

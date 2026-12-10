@@ -172,7 +172,7 @@ impl H264Encoder {
             ];
             for (label, key, value) in &settings {
                 if let Err(e) = unsafe { codec.SetValue(key, value) } {
-                    log_warn!("encoder ignored {label}: {}", e.message());
+                    log_info!("encoder keeps its default {label}: {}", e.message());
                 }
             }
         }
@@ -235,6 +235,13 @@ impl H264Encoder {
         if self.pending.len() >= MAX_PENDING_INPUT {
             self.pending.pop_front();
             self.dropped_inputs += 1;
+            if self.dropped_inputs == 1 || self.dropped_inputs.is_multiple_of(600) {
+                log_warn!(
+                    "encoder is not keeping up: {} frame(s) dropped so far (need_input={})",
+                    self.dropped_inputs,
+                    self.need_input
+                );
+            }
         }
         self.pending.push_back(sample);
         self.pump(output)
@@ -366,10 +373,10 @@ unsafe fn set_color_attributes(
 fn texture_sample(texture: &ID3D11Texture2D, pts: i64, duration: i64) -> Result<IMFSample> {
     let buffer = unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false) }
         .context("MFCreateDXGISurfaceBuffer failed")?;
-    if let Ok(buffer_2d) = buffer.cast::<IMF2DBuffer>() {
-        if let Ok(len) = unsafe { buffer_2d.GetContiguousLength() } {
-            let _ = unsafe { buffer.SetCurrentLength(len) };
-        }
+    if let Ok(buffer_2d) = buffer.cast::<IMF2DBuffer>()
+        && let Ok(len) = unsafe { buffer_2d.GetContiguousLength() }
+    {
+        let _ = unsafe { buffer.SetCurrentLength(len) };
     }
     let sample = unsafe { MFCreateSample() }.context("MFCreateSample failed")?;
     unsafe {

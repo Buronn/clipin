@@ -189,10 +189,10 @@ impl VideoConverter {
 
     fn input_view_for(&mut self, input: &ID3D11Texture2D) -> Result<ID3D11VideoProcessorInputView> {
         let key = input.as_raw() as usize;
-        if let Some((cached_key, view)) = &self.input_view {
-            if *cached_key == key {
-                return Ok(view.clone());
-            }
+        if let Some((cached_key, view)) = &self.input_view
+            && *cached_key == key
+        {
+            return Ok(view.clone());
         }
         let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             FourCC: 0,

@@ -76,23 +76,22 @@ fn parse_key(token: &str) -> Option<u32> {
             return Some(u32::from(c));
         }
     }
-    if let Some(n) = upper.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()) {
-        if (1..=24).contains(&n) {
-            return Some(0x6f + n);
-        }
+    if let Some(n) = upper.strip_prefix('F').and_then(|n| n.parse::<u32>().ok())
+        && (1..=24).contains(&n)
+    {
+        return Some(0x6f + n);
     }
     if let Some(n) = upper
         .strip_prefix("NUM")
         .and_then(|n| n.parse::<u32>().ok())
+        && n <= 9
     {
-        if n <= 9 {
-            return Some(0x60 + n);
-        }
+        return Some(0x60 + n);
     }
-    if let Some(hex) = upper.strip_prefix("VK") {
-        if let Ok(code) = u32::from_str_radix(hex, 16) {
-            return Some(code);
-        }
+    if let Some(hex) = upper.strip_prefix("VK")
+        && let Ok(code) = u32::from_str_radix(hex, 16)
+    {
+        return Some(code);
     }
     NAMED_KEYS
         .iter()

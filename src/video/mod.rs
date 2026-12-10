@@ -164,7 +164,6 @@ fn session(
     buffer.reset_video(VideoParams {
         width: output_size.0,
         height: output_size.1,
-        fps: settings.fps,
         sps: Vec::new(),
         pps: Vec::new(),
     });
@@ -213,11 +212,11 @@ fn session(
 
         for frame in encoded.drain(..) {
             let unit = h264::to_access_unit(&frame.data);
-            if let (Some(sps), Some(pps)) = (unit.sps, unit.pps) {
-                if parameter_sets.0 != sps || parameter_sets.1 != pps {
-                    parameter_sets = (sps.clone(), pps.clone());
-                    buffer.update_parameter_sets(sps, pps);
-                }
+            if let (Some(sps), Some(pps)) = (unit.sps, unit.pps)
+                && (parameter_sets.0 != sps || parameter_sets.1 != pps)
+            {
+                parameter_sets = (sps.clone(), pps.clone());
+                buffer.update_parameter_sets(sps, pps);
             }
             if unit.avcc.is_empty() {
                 continue;

@@ -1,0 +1,577 @@
+//! Tray application: hidden message window, tray menu, global hotkey,
+//! notifications and the settings window.
+//!
+//! All UI state lives on the UI thread in a thread-local `RefCell`. Window
+//! procedures can be re-entered (for example while a popup menu runs its
+//! own message loop), so handlers never call into Win32 modal functions
+//! while the state is borrowed.
+
+mod icon;
+mod settings;
+mod tray;
+mod util;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use anyhow::{Context, Result};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{
+    ICC_BAR_CLASSES, ICC_HOTKEY_CLASS, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES,
+    ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+};
+use windows::Win32::UI::Shell::{NIN_BALLOONUSERCLICK, NIN_SELECT};
+
+/// NIN_SELECT | NINF_KEY: the icon was activated with the keyboard.
+const NIN_KEYSELECT: u32 = NIN_SELECT | 0x1;
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, KillTimer, MF_DISABLED, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, SetTimer, TPM_BOTTOMALIGN,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
+    WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_NULL, WM_TIMER, WNDCLASSEXW,
+    WS_OVERLAPPED,
+};
+use windows::core::{HSTRING, PCWSTR, w};
+
+use crate::config::Config;
+use crate::engine::{self, Engine, SavedClip};
+use crate::hotkey::Hotkey;
+use crate::{autostart, log_error, log_info, log_warn};
+use icon::IconState;
+use tray::Tray;
+
+const CLASS_NAME: PCWSTR = w!("ClipiumMessageWindow");
+
+pub const WM_APP_TRAY: u32 = WM_APP + 1;
+const WM_APP_CLIP_SAVED: u32 = WM_APP + 2;
+/// Sent by the settings window: wparam 1 = saved, 0 = cancelled.
+pub const WM_APP_SETTINGS_DONE: u32 = WM_APP + 3;
+/// Sent by a second instance to bring up the settings window.
+const WM_APP_SHOW_SETTINGS: u32 = WM_APP + 4;
+
+const HOTKEY_ID: i32 = 1;
+const STATUS_TIMER: usize = 1;
+const STATUS_INTERVAL_MS: u32 = 2000;
+
+const CMD_SAVE: u32 = 1;
+const CMD_OPEN_FOLDER: u32 = 2;
+const CMD_SETTINGS: u32 = 3;
+const CMD_EXIT: u32 = 4;
+
+struct App {
+    hwnd: HWND,
+    config: Config,
+    config_path: PathBuf,
+    engine: Option<Engine>,
+    tray: Tray,
+    registered_hotkey: Option<Hotkey>,
+    saving: bool,
+    last_clip: Option<PathBuf>,
+    saved_tx: Sender<Result<SavedClip, String>>,
+    saved_rx: Receiver<Result<SavedClip, String>>,
+    reported_error: Option<String>,
+    taskbar_created: u32,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with the app state. Returns None if the state is already
+/// borrowed further up the stack (re-entrant message).
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut guard) => guard.as_mut().map(f),
+        Err(_) => None,
+    })
+}
+
+pub fn config_error_box(text: &str) {
+    util::warning_box(None, text);
+}
+
+/// If another instance is running, asks it to show its settings window.
+pub fn signal_existing_instance() -> bool {
+    match unsafe { FindWindowW(CLASS_NAME, PCWSTR::null()) } {
+        Ok(hwnd) if !hwnd.is_invalid() => {
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_APP_SHOW_SETTINGS, WPARAM(0), LPARAM(0)) };
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn run(config: Config, config_path: PathBuf) -> Result<()> {
+    let controls = INITCOMMONCONTROLSEX {
+        dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_STANDARD_CLASSES
+            | ICC_LISTVIEW_CLASSES
+            | ICC_BAR_CLASSES
+            | ICC_HOTKEY_CLASS
+            | ICC_UPDOWN_CLASS,
+    };
+    let _ = unsafe { InitCommonControlsEx(&controls) };
+
+    let instance = unsafe { GetModuleHandleW(None) }.context("GetModuleHandleW failed")?;
+    let class = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(main_proc),
+        hInstance: instance.into(),
+        lpszClassName: CLASS_NAME,
+        ..Default::default()
+    };
+    if unsafe { RegisterClassExW(&class) } == 0 {
+        anyhow::bail!("RegisterClassExW failed");
+    }
+    // A hidden top-level window (not message-only) so that it receives the
+    // TaskbarCreated broadcast when Explorer restarts.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            CLASS_NAME,
+            w!("Clipium"),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+    }
+    .context("cannot create the message window")?;
+
+    settings::register_class(instance.into())?;
+
+    let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    let tray = Tray::new(hwnd, WM_APP_TRAY);
+    if !tray.add() {
+        log_warn!("could not add the tray icon (Explorer not running?)");
+    }
+
+    let (saved_tx, saved_rx) = channel();
+    let mut app = App {
+        hwnd,
+        config: config.clone(),
+        config_path,
+        engine: None,
+        tray,
+        registered_hotkey: None,
+        saving: false,
+        last_clip: None,
+        saved_tx,
+        saved_rx,
+        reported_error: None,
+        taskbar_created,
+    };
+    app.start_engine();
+    app.register_hotkey(true);
+    if let Err(e) = autostart::apply(config.start_with_windows) {
+        log_warn!("start with Windows: {e:#}");
+    }
+    app.refresh_tray();
+    APP.with(|cell| *cell.borrow_mut() = Some(app));
+
+    unsafe { SetTimer(Some(hwnd), STATUS_TIMER, STATUS_INTERVAL_MS, None) };
+
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        if settings::is_dialog_message(&msg) {
+            continue;
+        }
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    // Shutdown: stop recording and remove the tray icon.
+    let app = APP.with(|cell| cell.borrow_mut().take());
+    if let Some(mut app) = app {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), STATUS_TIMER);
+        }
+        app.unregister_hotkey();
+        if let Some(engine) = app.engine.take() {
+            engine.stop();
+        }
+    }
+    log_info!("Clipium exited");
+    Ok(())
+}
+
+impl App {
+    fn start_engine(&mut self) {
+        match Engine::start(self.config.engine_settings()) {
+            Ok(engine) => self.engine = Some(engine),
+            Err(e) => {
+                log_error!("cannot start recording: {e:#}");
+                self.tray
+                    .notify("Clipium cannot record", &format!("{e:#}"), true);
+            }
+        }
+    }
+
+    fn register_hotkey(&mut self, notify_failure: bool) {
+        self.unregister_hotkey();
+        let hotkey = self.config.hotkey();
+        let modifiers = HOT_KEY_MODIFIERS(hotkey.modifiers) | MOD_NOREPEAT;
+        match unsafe { RegisterHotKey(Some(self.hwnd), HOTKEY_ID, modifiers, hotkey.vk) } {
+            Ok(()) => {
+                self.registered_hotkey = Some(hotkey);
+                log_info!("hotkey {hotkey} registered");
+            }
+            Err(e) => {
+                log_warn!("cannot register hotkey {hotkey}: {}", e.message());
+                if notify_failure {
+                    self.tray.notify(
+                        "Hotkey unavailable",
+                        &format!(
+                            "{hotkey} is used by another program. Choose another one in Settings."
+                        ),
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    fn unregister_hotkey(&mut self) {
+        if self.registered_hotkey.take().is_some() {
+            let _ = unsafe { UnregisterHotKey(Some(self.hwnd), HOTKEY_ID) };
+        }
+    }
+
+    fn save_clip(&mut self) {
+        if self.saving {
+            return;
+        }
+        let Some(engine) = &self.engine else {
+            self.tray
+                .notify("Nothing to save", "Recording is not running.", true);
+            return;
+        };
+        self.saving = true;
+        let buffer = std::sync::Arc::clone(&engine.buffer);
+        let secs = self.config.buffer_seconds;
+        let dir = self.config.output_dir.clone();
+        let tx = self.saved_tx.clone();
+        let hwnd = self.hwnd.0 as isize;
+        let spawned = std::thread::Builder::new()
+            .name("save-clip".into())
+            .spawn(move || {
+                let result = engine::save_clip(&buffer, secs, &dir).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(result);
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(HWND(hwnd as _)),
+                        WM_APP_CLIP_SAVED,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+            });
+        if let Err(e) = spawned {
+            self.saving = false;
+            log_error!("cannot start the save thread: {e}");
+        }
+    }
+
+    fn on_clip_saved(&mut self) {
+        while let Ok(result) = self.saved_rx.try_recv() {
+            self.saving = false;
+            match result {
+                Ok(clip) => {
+                    let name = clip
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.tray.notify(
+                        "Clip saved",
+                        &format!(
+                            "{name}\n{:.0} s, {:.1} MB. Click to show it.",
+                            clip.duration_secs,
+                            clip.bytes as f64 / 1e6
+                        ),
+                        false,
+                    );
+                    self.last_clip = Some(clip.path);
+                }
+                Err(e) => {
+                    log_error!("saving the clip failed: {e}");
+                    self.tray.notify("Could not save the clip", &e, true);
+                }
+            }
+        }
+    }
+
+    fn refresh_tray(&mut self) {
+        let hotkey = self.config.hotkey();
+        let (state, line) = match &self.engine {
+            None => (IconState::Error, "Not recording".to_string()),
+            Some(engine) => match engine.status.error() {
+                Some(error) => {
+                    if self.reported_error.as_deref() != Some(error.as_str()) {
+                        self.tray.notify("Recording problem", &error, true);
+                        self.reported_error = Some(error.clone());
+                    }
+                    (
+                        IconState::Error,
+                        "Recording problem, see the log".to_string(),
+                    )
+                }
+                None => {
+                    self.reported_error = None;
+                    let info = engine.status.video_info();
+                    let short = info.split(',').next().unwrap_or("").trim().to_string();
+                    (IconState::Recording, format!("Recording {short}"))
+                }
+            },
+        };
+        let tooltip = format!(
+            "Clipium - last {} s\n{line}\n{hotkey} saves a clip",
+            self.config.buffer_seconds
+        );
+        self.tray.update(&tooltip, state);
+    }
+
+    fn status_line(&self) -> String {
+        match &self.engine {
+            None => "Not recording".into(),
+            Some(engine) => match engine.status.error() {
+                Some(e) => {
+                    let mut short: String = e.chars().take(60).collect();
+                    if e.chars().count() > 60 {
+                        short.push_str("...");
+                    }
+                    format!("Problem: {short}")
+                }
+                None => format!("Recording: {}", engine.status.video_info()),
+            },
+        }
+    }
+
+    /// Applies a configuration saved from the settings window.
+    fn apply_config(&mut self, new: Config) {
+        if let Err(e) = new.save(&self.config_path) {
+            log_error!("{e:#}");
+            util::error_box(None, &format!("The settings could not be saved:\n{e:#}"));
+            return;
+        }
+        let old = std::mem::replace(&mut self.config, new);
+
+        let old_settings = old.engine_settings();
+        let new_settings = self.config.engine_settings();
+        let needs_restart = old_settings.video != new_settings.video
+            || old_settings.audio != new_settings.audio
+            || self.engine.is_none();
+        if needs_restart {
+            log_info!("settings changed, restarting the recording");
+            if let Some(engine) = self.engine.take() {
+                engine.stop();
+            }
+            self.start_engine();
+        } else if let Some(engine) = self.engine.as_mut() {
+            engine.apply_live(self.config.buffer_seconds);
+        }
+
+        if old.start_with_windows != self.config.start_with_windows
+            && let Err(e) = autostart::apply(self.config.start_with_windows)
+        {
+            log_warn!("start with Windows: {e:#}");
+            util::warning_box(
+                None,
+                &format!("Could not change \"Start with Windows\":\n{e:#}"),
+            );
+        }
+        self.register_hotkey(true);
+        self.refresh_tray();
+    }
+
+    fn settings_input(&self) -> settings::Input {
+        settings::Input {
+            config: self.config.clone(),
+            owner: self.hwnd,
+        }
+    }
+}
+
+/// Actions that must run without the app state borrowed.
+enum Deferred {
+    None,
+    Menu,
+    Settings,
+}
+
+fn open_settings() {
+    let Some(input) = with_app(|app| {
+        app.unregister_hotkey();
+        app.settings_input()
+    }) else {
+        return;
+    };
+    if let Err(e) = settings::open(input) {
+        log_error!("cannot open settings: {e:#}");
+        util::error_box(None, &format!("Cannot open the settings window:\n{e:#}"));
+        with_app(|app| app.register_hotkey(false));
+    }
+}
+
+fn show_menu(hwnd: HWND) {
+    let Some((hotkey, status, recording)) =
+        with_app(|app| (app.config.hotkey(), app.status_line(), app.engine.is_some()))
+    else {
+        return;
+    };
+
+    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
+        return;
+    };
+    let save_label = HSTRING::from(format!("Save clip\t{hotkey}"));
+    let status_label = HSTRING::from(status);
+    unsafe {
+        let save_flags = if recording {
+            MF_STRING
+        } else {
+            MF_STRING | MF_GRAYED
+        };
+        let _ = AppendMenuW(menu, save_flags, CMD_SAVE as usize, &save_label);
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_OPEN_FOLDER as usize,
+            w!("Open clips folder"),
+        );
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS as usize, w!("Settings..."));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, &status_label);
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, w!("Exit"));
+        let _ = SetMenuDefaultItem(menu, CMD_SAVE, 0);
+    }
+
+    let mut point = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut point) };
+    // Required so the menu closes when clicking elsewhere.
+    let _ = unsafe { SetForegroundWindow(hwnd) };
+    let command = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+            point.x,
+            point.y,
+            None,
+            hwnd,
+            None,
+        )
+    }
+    .0 as u32;
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
+    let _ = unsafe { DestroyMenu(menu) };
+
+    match command {
+        CMD_SAVE => {
+            with_app(|app| app.save_clip());
+        }
+        CMD_OPEN_FOLDER => {
+            if let Some(dir) = with_app(|app| app.config.output_dir.clone()) {
+                util::open_folder(&dir);
+            }
+        }
+        CMD_SETTINGS => open_settings(),
+        CMD_EXIT => {
+            settings::close();
+            let _ = unsafe { DestroyWindow(hwnd) };
+        }
+        _ => {}
+    }
+}
+
+unsafe extern "system" fn main_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let repost = || {
+        let _ = unsafe { PostMessageW(Some(hwnd), msg, wparam, lparam) };
+    };
+    let mut deferred = Deferred::None;
+
+    match msg {
+        WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
+            if with_app(|app| app.save_clip()).is_none() {
+                repost();
+            }
+            return LRESULT(0);
+        }
+        WM_APP_TRAY => {
+            // NOTIFYICON_VERSION_4: the event is in the low word of lparam.
+            let event = (lparam.0 & 0xffff) as u32;
+            match event {
+                WM_CONTEXTMENU => deferred = Deferred::Menu,
+                NIN_SELECT | NIN_KEYSELECT | WM_LBUTTONDBLCLK => deferred = Deferred::Settings,
+                NIN_BALLOONUSERCLICK => {
+                    if let Some(Some(path)) = with_app(|app| app.last_clip.clone()) {
+                        util::reveal_file(&path);
+                    }
+                }
+                _ => {}
+            }
+        }
+        WM_APP_CLIP_SAVED => {
+            if with_app(|app| app.on_clip_saved()).is_none() {
+                repost();
+            }
+            return LRESULT(0);
+        }
+        WM_APP_SETTINGS_DONE => {
+            let saved = wparam.0 == 1;
+            let pending = if saved { settings::take_result() } else { None };
+            let handled = with_app(|app| match pending {
+                Some(config) => app.apply_config(config),
+                None => app.register_hotkey(false),
+            });
+            if handled.is_none() {
+                log_warn!("settings result arrived while busy; ignored");
+            }
+            return LRESULT(0);
+        }
+        WM_APP_SHOW_SETTINGS => deferred = Deferred::Settings,
+        WM_TIMER if wparam.0 == STATUS_TIMER => {
+            with_app(|app| app.refresh_tray());
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+            return LRESULT(0);
+        }
+        _ => {
+            let is_taskbar_created = with_app(|app| app.taskbar_created == msg).unwrap_or(false);
+            if is_taskbar_created && msg != 0 {
+                with_app(|app| {
+                    app.tray.add();
+                    app.refresh_tray();
+                });
+                return LRESULT(0);
+            }
+        }
+    }
+
+    match deferred {
+        Deferred::Menu => show_menu(hwnd),
+        Deferred::Settings => open_settings(),
+        Deferred::None => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}

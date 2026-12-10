@@ -23,7 +23,6 @@ use windows::core::Interface;
 pub struct Gpu {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
-    pub feature_level: D3D_FEATURE_LEVEL,
 }
 
 /// A monitor together with the adapter and DXGI output that drive it.
@@ -112,13 +111,12 @@ pub fn list_monitors() -> Result<Vec<MonitorTarget>> {
 /// Duplication fails otherwise, and for WGC it avoids a cross-adapter copy.
 pub fn find_monitor(name: &str) -> Result<MonitorTarget> {
     let monitors = list_monitors()?;
-    if !name.is_empty() {
-        if let Some(found) = monitors
+    if !name.is_empty()
+        && let Some(found) = monitors
             .iter()
             .find(|m| m.output_name.eq_ignore_ascii_case(name))
-        {
-            return Ok(found.clone());
-        }
+    {
+        return Ok(found.clone());
     }
     monitors
         .into_iter()
@@ -159,7 +157,6 @@ fn try_create_device(
 ) -> Result<Gpu> {
     let mut device = None;
     let mut context = None;
-    let mut feature_level = D3D_FEATURE_LEVEL::default();
     unsafe {
         D3D11CreateDevice(
             adapter,
@@ -169,14 +166,13 @@ fn try_create_device(
             Some(levels),
             D3D11_SDK_VERSION,
             Some(&mut device),
-            Some(&mut feature_level),
+            None,
             Some(&mut context),
         )
     }?;
     Ok(Gpu {
         device: device.context("D3D11CreateDevice returned no device")?,
         context: context.context("D3D11CreateDevice returned no context")?,
-        feature_level,
     })
 }
 
@@ -212,14 +208,6 @@ pub fn create_bgra_texture(
     unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
         .with_context(|| format!("CreateTexture2D {width}x{height} failed"))?;
     texture.context("CreateTexture2D returned no texture")
-}
-
-pub fn feature_level_name(level: D3D_FEATURE_LEVEL) -> &'static str {
-    match level {
-        D3D_FEATURE_LEVEL_11_1 => "11_1",
-        D3D_FEATURE_LEVEL_11_0 => "11_0",
-        _ => "unknown",
-    }
 }
 
 fn wide_to_string(wide: &[u16]) -> String {

@@ -23,7 +23,6 @@ pub struct Packet {
 pub struct VideoParams {
     pub width: u32,
     pub height: u32,
-    pub fps: u32,
     pub sps: Vec<u8>,
     pub pps: Vec<u8>,
 }
@@ -234,7 +233,7 @@ impl ReplayBuffer {
             .enumerate()
             .filter(|(_, p)| p.keyframe && p.pts <= wanted_start)
             .map(|(i, _)| i)
-            .last()
+            .next_back()
             .unwrap_or(0);
         let video_packets: Vec<Packet> = inner.video.iter().skip(start_index).cloned().collect();
         let first = video_packets.first()?;

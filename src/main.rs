@@ -1,6 +1,10 @@
 //! Clipium: lightweight instant replay for Windows.
 
+// Release builds are GUI applications (no console window at startup).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod audio;
+mod autostart;
 mod buffer;
 mod capture;
 mod clock;
@@ -13,6 +17,7 @@ mod mf;
 mod mp4;
 mod probe;
 mod stats;
+mod ui;
 mod video;
 
 use std::path::PathBuf;
@@ -22,9 +27,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
+use windows::core::w;
 
 use config::Config;
 use engine::Engine;
@@ -44,13 +53,20 @@ Commands:
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The manifest already declares per-monitor DPI awareness; this only
+    // matters when the manifest is missing (e.g. some test runners).
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    logger::init(&config::local_data_dir().join("clipium.log"), true);
+
+    // Command-line tools print to the console they were started from.
+    let console = !args.is_empty()
+        && (cfg!(debug_assertions) || unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok());
+    logger::init(
+        &config::local_data_dir().join("clipium.log"),
+        console || cfg!(debug_assertions),
+    );
 
     let result = match args.first().map(String::as_str) {
-        None => Err(anyhow::anyhow!(
-            "the tray application is not implemented yet"
-        )),
+        None => run_tray(),
         Some("-h" | "--help") => {
             println!("{USAGE}");
             Ok(())
@@ -77,6 +93,39 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Normal mode: tray icon, hotkey and background recording.
+fn run_tray() -> Result<()> {
+    // One instance per user session; a second launch opens the settings
+    // of the running one instead.
+    let _mutex = unsafe { CreateMutexW(None, true, w!("Local\\Clipium.SingleInstance")) }
+        .context("CreateMutexW failed")?;
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        ui::signal_existing_instance();
+        return Ok(());
+    }
+
+    let _com = ComGuard::sta()?;
+    let path = Config::path();
+    let config = match Config::load_or_create(&path) {
+        Ok(config) => config,
+        Err(e) => {
+            // Keep the broken file for the user to fix; run with defaults.
+            log_error!("{e:#}");
+            ui::config_error_box(&format!(
+                "The configuration file could not be read, so default settings are used \
+                 until you save new ones.\n\n{e:#}"
+            ));
+            Config::default()
+        }
+    };
+    log_info!(
+        "Clipium {} starting, config {}",
+        env!("CARGO_PKG_VERSION"),
+        path.display()
+    );
+    ui::run(config, path)
 }
 
 fn list_devices() -> Result<()> {

@@ -104,13 +104,13 @@ impl WgcCapture {
         if let Err(e) = session.SetIsCursorCaptureEnabled(options.capture_cursor) {
             warnings.push(format!("cannot change cursor capture: {e}"));
         }
-        if options.hide_border {
-            if let Err(e) = session.SetIsBorderRequired(false) {
-                warnings.push(format!(
-                    "cannot hide the capture border (requires Windows 11): {}",
-                    e.message()
-                ));
-            }
+        if options.hide_border
+            && let Err(e) = session.SetIsBorderRequired(false)
+        {
+            warnings.push(format!(
+                "cannot hide the capture border (requires Windows 11): {}",
+                e.message()
+            ));
         }
 
         let width = pool_size.Width.max(1) as u32;
