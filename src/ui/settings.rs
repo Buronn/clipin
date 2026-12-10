@@ -2770,8 +2770,18 @@ fn ellipse(hdc: HDC, r: RECT, color: u32) {
     }
 }
 
+/// The UTF-16 text to hand to DrawTextW, or None for an empty string:
+/// DrawTextW reads past an empty buffer (an access violation), so empty
+/// text is never drawn.
+fn text_units(text: &str) -> Option<Vec<u16>> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    (!units.is_empty()).then_some(units)
+}
+
 fn draw_text(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32, right: bool) {
-    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let Some(mut wide) = text_units(text) else {
+        return;
+    };
     unsafe {
         let old = SelectObject(hdc, font.into());
         SetTextColor(hdc, COLORREF(color));
@@ -2787,7 +2797,9 @@ fn draw_text(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32, right: 
 }
 
 fn draw_wrapped(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32) {
-    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let Some(mut wide) = text_units(text) else {
+        return;
+    };
     unsafe {
         let old = SelectObject(hdc, font.into());
         SetTextColor(hdc, COLORREF(color));
@@ -2802,7 +2814,9 @@ fn draw_wrapped(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32) {
 }
 
 fn draw_centered(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32) {
-    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let Some(mut wide) = text_units(text) else {
+        return;
+    };
     unsafe {
         let old = SelectObject(hdc, font.into());
         SetTextColor(hdc, COLORREF(color));
@@ -2817,7 +2831,9 @@ fn draw_centered(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32) {
 }
 
 fn text_width(hdc: HDC, text: &str, font: HFONT) -> i32 {
-    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let Some(mut wide) = text_units(text) else {
+        return 0;
+    };
     let mut r = RECT::default();
     unsafe {
         let old = SelectObject(hdc, font.into());
@@ -3228,5 +3244,23 @@ mod tests {
     fn exe_stem_keeps_case() {
         assert_eq!(exe_stem("Discord.EXE"), "Discord");
         assert_eq!(exe_stem("game"), "game");
+    }
+}
+
+#[cfg(test)]
+mod draw_tests {
+    use super::*;
+
+    #[test]
+    fn drawing_empty_text_is_safe() {
+        let fonts = Fonts::new(96);
+        let hdc = unsafe { CreateCompatibleDC(None) };
+        let r = rect(0, 0, 200, 40);
+        draw_wrapped(hdc, r, "", fonts.small, TEXT);
+        draw_text(hdc, r, "", fonts.small, TEXT, false);
+        draw_centered(hdc, r, "", fonts.small, TEXT);
+        assert_eq!(text_width(hdc, "", fonts.small), 0);
+        let _ = unsafe { DeleteDC(hdc) };
+        fonts.delete();
     }
 }
