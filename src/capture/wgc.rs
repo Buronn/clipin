@@ -6,8 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
-    GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -69,8 +68,9 @@ impl WgcCapture {
         let pool_size = item.Size().context("GraphicsCaptureItem::Size failed")?;
 
         let dxgi_device: IDXGIDevice = device.cast().context("device is not an IDXGIDevice")?;
-        let inspectable: IInspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }
-            .context("CreateDirect3D11DeviceFromDXGIDevice failed")?;
+        let inspectable: IInspectable =
+            unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }
+                .context("CreateDirect3D11DeviceFromDXGIDevice failed")?;
         let winrt_device: IDirect3DDevice = inspectable
             .cast()
             .context("WinRT device is not an IDirect3DDevice")?;
@@ -87,12 +87,11 @@ impl WgcCapture {
 
         // Capacity 1: we only need to know that "something arrived".
         let (signal_tx, frame_signal): (SyncSender<()>, Receiver<()>) = sync_channel(1);
-        let handler = TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
-            move |_, _| {
+        let handler =
+            TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
                 let _ = signal_tx.try_send(());
                 Ok(())
-            },
-        );
+            });
         let frame_arrived_token = pool
             .FrameArrived(&handler)
             .context("cannot subscribe to FrameArrived")?;
@@ -116,7 +115,7 @@ impl WgcCapture {
 
         let width = pool_size.Width.max(1) as u32;
         let height = pool_size.Height.max(1) as u32;
-        let texture = d3d::create_bgra_texture(device, width, height)?;
+        let texture = d3d::create_bgra_texture(device, width, height, false)?;
 
         session.StartCapture().context("StartCapture failed")?;
 
@@ -151,7 +150,8 @@ impl WgcCapture {
 
     fn process_frame(&mut self, frame: &Direct3D11CaptureFrame) -> Result<Acquired> {
         let content_size = frame.ContentSize().context("ContentSize failed")?;
-        if content_size.Width != self.pool_size.Width || content_size.Height != self.pool_size.Height
+        if content_size.Width != self.pool_size.Width
+            || content_size.Height != self.pool_size.Height
         {
             // Monitor resolution changed: resize the pool and our texture.
             self.pool
@@ -160,7 +160,7 @@ impl WgcCapture {
             self.pool_size = content_size;
             self.width = content_size.Width.max(1) as u32;
             self.height = content_size.Height.max(1) as u32;
-            self.texture = d3d::create_bgra_texture(&self.device, self.width, self.height)?;
+            self.texture = d3d::create_bgra_texture(&self.device, self.width, self.height, false)?;
             return Ok(Acquired::Reset);
         }
 

@@ -7,9 +7,10 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+    D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_RESOURCE_MISC_GDI_COMPATIBLE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
+    ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
@@ -26,14 +27,28 @@ pub struct Gpu {
 }
 
 /// A monitor together with the adapter and DXGI output that drive it.
+#[derive(Clone)]
 pub struct MonitorTarget {
     pub hmonitor: HMONITOR,
     pub adapter: IDXGIAdapter1,
     pub output: IDXGIOutput,
     pub adapter_name: String,
+    /// GDI device name such as `\\.\DISPLAY1`. Stable across sessions.
     pub output_name: String,
+    /// Top-left corner on the virtual desktop.
+    pub origin: (i32, i32),
     pub width: u32,
     pub height: u32,
+    pub primary: bool,
+}
+
+impl MonitorTarget {
+    /// Human readable label for menus and logs.
+    pub fn label(&self) -> String {
+        let short = self.output_name.trim_start_matches(r"\\.\");
+        let primary = if self.primary { ", primary" } else { "" };
+        format!("{short} ({}x{}{primary})", self.width, self.height)
+    }
 }
 
 /// Returns the handle of the primary monitor.
@@ -42,13 +57,12 @@ pub fn primary_monitor() -> HMONITOR {
     unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
 }
 
-/// Finds the adapter and output that own `hmonitor`.
-///
-/// The D3D device must be created on that same adapter: Desktop Duplication
-/// fails otherwise, and for WGC it avoids a cross-adapter copy.
-pub fn find_monitor_target(hmonitor: HMONITOR) -> Result<MonitorTarget> {
+/// Lists every monitor attached to a hardware adapter.
+pub fn list_monitors() -> Result<Vec<MonitorTarget>> {
     let factory: IDXGIFactory1 =
         unsafe { CreateDXGIFactory1() }.context("CreateDXGIFactory1 failed")?;
+    let primary = primary_monitor();
+    let mut monitors = Vec::new();
 
     let mut adapter_index = 0;
     loop {
@@ -58,6 +72,8 @@ pub fn find_monitor_target(hmonitor: HMONITOR) -> Result<MonitorTarget> {
             Err(e) => return Err(e).context("EnumAdapters1 failed"),
         };
         adapter_index += 1;
+        let adapter_desc =
+            unsafe { adapter.GetDesc1() }.context("IDXGIAdapter1::GetDesc1 failed")?;
 
         let mut output_index = 0;
         loop {
@@ -69,34 +85,53 @@ pub fn find_monitor_target(hmonitor: HMONITOR) -> Result<MonitorTarget> {
             output_index += 1;
 
             let desc = unsafe { output.GetDesc() }.context("IDXGIOutput::GetDesc failed")?;
-            if desc.Monitor != hmonitor {
+            if !desc.AttachedToDesktop.as_bool() {
                 continue;
             }
-
-            let adapter_desc =
-                unsafe { adapter.GetDesc1() }.context("IDXGIAdapter1::GetDesc1 failed")?;
             let rect = desc.DesktopCoordinates;
-            return Ok(MonitorTarget {
-                hmonitor,
-                adapter,
+            monitors.push(MonitorTarget {
+                hmonitor: desc.Monitor,
+                adapter: adapter.clone(),
                 output,
                 adapter_name: wide_to_string(&adapter_desc.Description),
                 output_name: wide_to_string(&desc.DeviceName),
+                origin: (rect.left, rect.top),
                 width: (rect.right - rect.left).unsigned_abs(),
                 height: (rect.bottom - rect.top).unsigned_abs(),
+                primary: desc.Monitor == primary,
             });
         }
     }
+    Ok(monitors)
+}
 
-    Err(anyhow!("no DXGI output found for the requested monitor"))
+/// Finds a monitor by GDI device name; falls back to the primary monitor
+/// when `name` is empty or no longer connected.
+///
+/// The D3D device must be created on the returned adapter: Desktop
+/// Duplication fails otherwise, and for WGC it avoids a cross-adapter copy.
+pub fn find_monitor(name: &str) -> Result<MonitorTarget> {
+    let monitors = list_monitors()?;
+    if !name.is_empty() {
+        if let Some(found) = monitors
+            .iter()
+            .find(|m| m.output_name.eq_ignore_ascii_case(name))
+        {
+            return Ok(found.clone());
+        }
+    }
+    monitors
+        .into_iter()
+        .find(|m| m.primary)
+        .ok_or_else(|| anyhow!("no monitor attached to a hardware adapter was found"))
 }
 
 /// Creates a hardware D3D11 device on `adapter`.
 ///
-/// BGRA support is required by Windows Graphics Capture; video support will
-/// be needed by the Media Foundation hardware encoder in phase 2. The device
-/// is made multithread-protected because capture and encoding will run on
-/// different threads.
+/// BGRA support is required by Windows Graphics Capture; video support is
+/// needed for the GPU color converter and the hardware encoder. The device
+/// is multithread-protected because Media Foundation uses it from its own
+/// threads.
 pub fn create_device(adapter: &IDXGIAdapter1) -> Result<Gpu> {
     let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
 
@@ -145,20 +180,33 @@ fn try_create_device(
     })
 }
 
-/// Creates a BGRA texture usable as a copy destination, shader input and
-/// render target (the last two will be needed for color conversion).
-pub fn create_bgra_texture(device: &ID3D11Device, width: u32, height: u32) -> Result<ID3D11Texture2D> {
+/// Creates a BGRA texture usable as a copy destination, video processor
+/// input and render target. `gdi_compatible` allows drawing on it with GDI
+/// (used to composite the mouse cursor).
+pub fn create_bgra_texture(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+    gdi_compatible: bool,
+) -> Result<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
         Height: height,
         MipLevels: 1,
         ArraySize: 1,
         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
         CPUAccessFlags: 0,
-        MiscFlags: 0,
+        MiscFlags: if gdi_compatible {
+            D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32
+        } else {
+            0
+        },
     };
     let mut texture = None;
     unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }

@@ -38,7 +38,9 @@ impl FromStr for Backend {
         match s.to_ascii_lowercase().as_str() {
             "wgc" => Ok(Backend::Wgc),
             "dxgi" => Ok(Backend::Dxgi),
-            other => Err(format!("unknown capture backend '{other}' (expected wgc or dxgi)")),
+            other => Err(format!(
+                "unknown capture backend '{other}' (expected wgc or dxgi)"
+            )),
         }
     }
 }
