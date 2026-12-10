@@ -13,7 +13,7 @@ pub mod capture;
 pub mod devices;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -33,6 +33,36 @@ pub const CHANNELS: usize = 2;
 const FRAME: usize = 1024;
 /// How far behind real time the mixer reads, so every source has delivered.
 const LATENCY_FRAMES: i64 = SAMPLE_RATE as i64 * 150 / 1000;
+
+/// Live level of one source, read by the settings window.
+#[derive(Debug, Default)]
+pub struct Meter {
+    /// Highest sample magnitude (f32 bits) since the last `take_peak`.
+    peak: AtomicU32,
+    /// Whether the source is being captured (device open, application running).
+    active: AtomicBool,
+}
+
+impl Meter {
+    fn record(&self, peak: f32) {
+        // Non-negative floats order like their bit patterns.
+        self.peak
+            .fetch_max(peak.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Peak magnitude since the previous call (0.0 to about 1.0).
+    pub fn take_peak(&self) -> f32 {
+        f32::from_bits(self.peak.swap(0, Ordering::Relaxed))
+    }
+
+    pub fn set_active(&self, active: bool) {
+        self.active.store(active, Ordering::Relaxed);
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Relaxed)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SourceSettings {
@@ -59,6 +89,7 @@ pub fn start(
     status: Arc<Status>,
 ) -> Vec<JoinHandle<()>> {
     if settings.sources.is_empty() {
+        status.set_meters(Vec::new());
         buffer.set_audio_tracks(Vec::new());
         status.set_audio_info("no audio".into());
         return Vec::new();
@@ -95,6 +126,7 @@ pub fn start(
 
     let mut handles = Vec::new();
     let mut shared = Vec::new();
+    let mut meters = Vec::new();
     for source in &settings.sources {
         let state = Arc::new(SharedSource::new(
             source.name.clone(),
@@ -102,6 +134,7 @@ pub fn start(
             source.in_mix,
         ));
         shared.push(Arc::clone(&state));
+        meters.push((source.kind.clone(), Arc::clone(&state.meter)));
         let kind = source.kind.clone();
         let stop = Arc::clone(&stop);
         let spawned = std::thread::Builder::new()
@@ -112,6 +145,8 @@ pub fn start(
             Err(e) => log_error!("cannot start audio thread: {e}"),
         }
     }
+
+    status.set_meters(meters);
 
     let track_count = tracks.len();
     let spawned = std::thread::Builder::new()
@@ -171,6 +206,9 @@ fn mixer(
                 source.take(next, FRAME, pcm);
                 let volume = source.volume();
                 pcm.iter_mut().for_each(|s| *s *= volume);
+                source
+                    .meter
+                    .record(pcm.iter().fold(0.0f32, |m, s| m.max(s.abs())));
                 if source.in_mix {
                     mix.iter_mut().zip(pcm.iter()).for_each(|(m, s)| *m += *s);
                 }

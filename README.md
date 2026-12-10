@@ -27,6 +27,11 @@ Foundation, WASAPI): no `ffmpeg.exe`, no external processes.
   clip is saved (click it to show the file).
 - Settings window in the style of the Windows 11 settings app (native
   Win32, no web runtime); settings are stored in a readable TOML file.
+- Capture page with everything in one place: a live preview of the chosen
+  source, what is being recorded right now, a gallery of monitors and
+  running applications (with their icons) to switch the source in one
+  click, and the audio sources with live level meters. "Apply" switches
+  the recording without closing the window.
 - Updates itself from the GitHub releases, after asking.
 - Start with Windows (optional).
 
@@ -88,8 +93,9 @@ soon as it launches.
 
 ### Recording one application
 
-In Settings > Video, choose "An application's window" and pick or type the
-executable (for example `game.exe`). Clipin records its largest window,
+In Settings > Capture, click the application in the "Video source" gallery
+and press Apply (a red dot marks what is being recorded; Refresh lists
+newly opened applications). Clipin records its largest window,
 follows it when it moves and restarts the recording when it is resized.
 While the application is not running, or minimized, the monitor is
 recorded instead.

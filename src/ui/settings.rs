@@ -1,43 +1,54 @@
 //! Settings window in the style of the Windows 11 settings app: a sidebar
-//! with sections and, per section, white cards with one setting each
-//! (title and description on the left, the control on the right).
+//! with sections and, per section, white cards.
 //!
-//! Real Win32 controls are used for input; titles, descriptions, cards and
-//! the sidebar are painted. Every control belongs to one page and is only
-//! visible while that page is shown.
+//! The Capture page shows what is being recorded: a live preview of the
+//! chosen source, the state of the recording, a gallery of monitors and
+//! applications to pick from, and the audio sources with level meters.
+//!
+//! Real Win32 controls are used for input; titles, descriptions, cards, the
+//! preview and the sidebar are painted. Every control belongs to one page
+//! and is only visible while that page is shown.
 //!
 //! The window is modeless and lives on the UI thread. Like the main window,
 //! its state sits in a thread-local `RefCell`, and anything modal (message
-//! boxes, the folder picker, DestroyWindow) runs only after the state borrow
-//! has been released.
+//! boxes, menus, the folder picker, DestroyWindow) runs only after the
+//! state borrow has been released.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DT_END_ELLIPSIS,
-    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject,
-    DrawFocusRect, DrawTextW, Ellipse, EndPaint, FW_NORMAL, FW_SEMIBOLD, FillRect, GetStockObject,
-    HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    PS_SOLID, RoundRect, SRCCOPY, ScreenToClient, SelectObject, SetBkColor, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DT_CALCRECT,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
+    DT_WORDBREAK, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, Ellipse, EndPaint, FW_NORMAL,
+    FW_SEMIBOLD, FillRect, GetDC, GetStockObject, HALFTONE, HBRUSH, HDC, HFONT, HGDIOBJ,
+    InvalidateRect, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, ReleaseDC, RoundRect,
+    SRCCOPY, ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetBrushOrgEx, SetStretchBltMode,
+    SetTextColor, StretchBlt, TRANSPARENT,
 };
+use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, HKM_GETHOTKEY, HKM_SETHOTKEY, HOTKEY_CLASSW, HOTKEYF_ALT, HOTKEYF_CONTROL,
-    HOTKEYF_SHIFT, LIST_VIEW_ITEM_STATE_FLAGS, LVCF_WIDTH, LVCOLUMNW, LVIF_TEXT, LVIS_FOCUSED,
-    LVIS_SELECTED, LVIS_STATEIMAGEMASK, LVITEMW, LVM_DELETEITEM, LVM_ENSUREVISIBLE,
-    LVM_GETITEMSTATE, LVM_INSERTCOLUMNW, LVM_INSERTITEMW, LVM_SETEXTENDEDLISTVIEWSTYLE,
-    LVM_SETITEMSTATE, LVN_ITEMCHANGED, LVS_EX_CHECKBOXES, LVS_EX_DOUBLEBUFFER,
-    LVS_EX_FULLROWSELECT, LVS_NOCOLUMNHEADER, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, NMHDR,
-    NMLISTVIEW, ODS_FOCUS, SetWindowTheme, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ,
-    TBS_NOTICKS, TRACKBAR_CLASSW, UDM_SETPOS32, UDM_SETRANGE32, UDS_ALIGNRIGHT, UDS_ARROWKEYS,
-    UDS_AUTOBUDDY, UDS_NOTHOUSANDS, UDS_SETBUDDYINT, UPDOWN_CLASSW, WC_BUTTONW, WC_COMBOBOXW,
-    WC_EDITW, WC_LISTVIEWW, WC_STATICW, WM_MOUSELEAVE,
+    DRAWITEMSTRUCT, HIMAGELIST, HKM_GETHOTKEY, HKM_SETHOTKEY, HOTKEY_CLASSW, HOTKEYF_ALT,
+    HOTKEYF_CONTROL, HOTKEYF_SHIFT, ILC_COLOR32, ImageList_Create, ImageList_Destroy,
+    ImageList_ReplaceIcon, LIST_VIEW_ITEM_STATE_FLAGS, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH,
+    LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW, LVIF_IMAGE, LVIF_TEXT, LVIR_ICON, LVIS_FOCUSED,
+    LVIS_SELECTED, LVIS_STATEIMAGEMASK, LVITEMW, LVM_DELETEALLITEMS, LVM_ENSUREVISIBLE,
+    LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETNEXTITEM, LVM_GETSUBITEMRECT, LVM_INSERTCOLUMNW,
+    LVM_INSERTITEMW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETICONSPACING, LVM_SETIMAGELIST,
+    LVM_SETITEMSTATE, LVM_SETITEMTEXTW, LVN_ITEMCHANGED, LVNI_SELECTED, LVS_AUTOARRANGE,
+    LVS_EX_CHECKBOXES, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_ICON, LVS_NOSORTHEADER,
+    LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, LVSIL_NORMAL, LVSIL_SMALL, NM_CLICK,
+    NM_CUSTOMDRAW, NMHDR, NMLISTVIEW, NMLVCUSTOMDRAW, ODS_FOCUS, SetWindowTheme, TBM_SETPOS,
+    TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TBS_NOTICKS, TRACKBAR_CLASSW, UDM_SETPOS32,
+    UDM_SETRANGE32, UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_AUTOBUDDY, UDS_NOTHOUSANDS, UDS_SETBUDDYINT,
+    UPDOWN_CLASSW, WC_BUTTONW, WC_COMBOBOXW, WC_EDITW, WC_LISTVIEWW, WC_STATICW, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -46,28 +57,35 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
-    SHCreateItemFromParsingName, SIGDN_FILESYSPATH, ShellExecuteW,
+    SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON,
+    SHGetFileInfoW, SIGDN_FILESYSPATH, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWN,
-    CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, ES_AUTOHSCROLL,
-    ES_NUMBER, GWLP_USERDATA, GetClientRect, GetCursorPos, GetParent, GetSystemMetrics,
-    GetWindowLongPtrW, HICON, HMENU, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IDCANCEL, IDOK,
-    IsDialogMessageW, IsWindow, LoadCursorW, MSG, PostMessageW, RegisterClassExW, SM_CXICON,
-    SM_CXSCREEN, SM_CXSMICON, SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SendMessageW,
-    SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+    AppendMenuW, BS_DEFPUSHBUTTON, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
+    CBS_DROPDOWNLIST, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
+    DestroyWindow, ES_AUTOHSCROLL, ES_NUMBER, GWLP_USERDATA, GetClientRect, GetCursorPos,
+    GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HICON, HMENU, ICON_BIG,
+    ICON_SMALL, IDC_ARROW, IDC_HAND, IDCANCEL, IDOK, IsDialogMessageW, IsHungAppWindow, IsIconic,
+    IsWindow, KillTimer, LoadCursorW, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
+    PostMessageW, RegisterClassExW, SM_CXICON, SM_CXSCREEN, SM_CXSMICON, SM_CYSCREEN, SW_HIDE,
+    SW_SHOW, SW_SHOWNORMAL, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, ShowWindow, TPM_RETURNCMD, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE,
     WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM,
     WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NOTIFY, WM_PAINT,
-    WM_SETCURSOR, WM_SETICON, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VSCROLL,
+    WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
+    WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use super::icon::{self, IconState};
 use super::util::{self, scale};
-use super::{WM_APP_CHECK_UPDATE, WM_APP_SETTINGS_DONE};
+use super::{WM_APP_CHECK_UPDATE, WM_APP_SETTINGS_APPLY, WM_APP_SETTINGS_DONE};
+use crate::audio::Meter;
+use crate::audio::capture::SourceKind;
 use crate::audio::{aac, devices};
 use crate::config::{self, ApplicationConfig, Config, MicrophoneConfig};
+use crate::engine::{Status, VideoTarget};
 use crate::hotkey::{self, Hotkey};
 use crate::{d3d, process, update};
 
@@ -77,17 +95,43 @@ const TBM_GETPOS: u32 = 0x0400;
 const SS_CENTERIMAGE: u32 = 0x200;
 const RELEASES_URL: &str = "https://github.com/Buronn/clipin/releases";
 
-// Control ids that need WM_COMMAND handling.
+// Control ids that need WM_COMMAND / WM_NOTIFY handling.
 const ID_BROWSE: i32 = 100;
 const ID_SOURCES: i32 = 101;
 const ID_VOLUME: i32 = 102;
-const ID_RECORD: i32 = 103;
+const ID_VIDEO_LIST: i32 = 103;
 const ID_ADD_APP: i32 = 104;
 const ID_REMOVE_APP: i32 = 105;
 const ID_CHECK_NOW: i32 = 106;
 const ID_RELEASE_NOTES: i32 = 107;
+const ID_REFRESH: i32 = 108;
+const ID_APPLY: i32 = 109;
 /// Toggles use ids from here up.
 const ID_TOGGLE_BASE: i32 = 200;
+
+/// Drives the level meters and the preview while the Capture page is shown.
+const TIMER_ID: usize = 1;
+const TIMER_MS: u32 = 50;
+/// The preview and the recording state refresh every this many ticks.
+const SLOW_TICKS: u32 = 5;
+
+// Custom draw stages and results (NMCUSTOMDRAW).
+const CDDS_PREPAINT: u32 = 0x1;
+const CDDS_ITEMPREPAINT: u32 = 0x10001;
+const CDDS_ITEMPOSTPAINT: u32 = 0x10002;
+const CDDS_SUBITEM: u32 = 0x20000;
+const CDRF_DODEFAULT: isize = 0;
+const CDRF_NOTIFYPOSTPAINT: isize = 0x10;
+const CDRF_NOTIFYITEMDRAW: isize = 0x20;
+const CDRF_NOTIFYSUBITEMDRAW: isize = 0x20;
+/// PrintWindow: client area only, including DirectX content.
+const PW_CLIENT_FULL: u32 = 0x1 | 0x2;
+
+// Segoe MDL2 Assets glyphs.
+const GLYPH_MONITOR: &str = "\u{E7F4}";
+const GLYPH_SPEAKER: &str = "\u{E767}";
+const GLYPH_MICROPHONE: &str = "\u{E720}";
+const GLYPH_APP: &str = "\u{E71D}";
 
 const RESOLUTIONS: &[(u32, &str)] = &[
     (0, "Native"),
@@ -115,19 +159,29 @@ const TEXT: u32 = rgb(27, 27, 27);
 const TEXT_SECONDARY: u32 = rgb(96, 96, 96);
 const TOGGLE_OFF_BORDER: u32 = rgb(135, 135, 135);
 const TOGGLE_OFF_KNOB: u32 = rgb(93, 93, 93);
+const PREVIEW_BG: u32 = rgb(32, 32, 32);
+const PREVIEW_TEXT: u32 = rgb(220, 220, 220);
+const RECORDING: u32 = rgb(229, 57, 53);
+const IDLE_DOT: u32 = rgb(158, 158, 158);
+const WARNING: u32 = rgb(202, 140, 0);
+const METER_TRACK: u32 = rgb(225, 225, 225);
+const METER_LOW: u32 = rgb(16, 137, 62);
+const METER_HIGH: u32 = rgb(202, 140, 0);
+const METER_CLIP: u32 = rgb(209, 52, 56);
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
 
 // Layout in 96-DPI pixels.
-const CLIENT_W: i32 = 820;
-const CLIENT_H: i32 = 680;
+const CLIENT_W: i32 = 900;
+const CLIENT_H: i32 = 716;
 const SIDEBAR_W: i32 = 210;
 const CONTENT_X: i32 = SIDEBAR_W + 20;
 const CONTENT_W: i32 = CLIENT_W - CONTENT_X - 28;
 const CONTENT_TOP: i32 = 76;
 const FOOTER_H: i32 = 64;
+const FOOTER_BUTTON_W: i32 = 100;
 const NAV_TOP: i32 = 92;
 const NAV_H: i32 = 40;
 const CARD_PAD: i32 = 18;
@@ -136,20 +190,32 @@ const SECTION_H: i32 = 34;
 const FIELD_H: i32 = 28;
 const TOGGLE_W: i32 = 40;
 const TOGGLE_H: i32 = 20;
-const LIST_H: i32 = 150;
+// Capture page.
+const PREVIEW_X: i32 = CONTENT_X + 12;
+const PREVIEW_Y: i32 = CONTENT_TOP + 12;
+const PREVIEW_W: i32 = 288;
+const PREVIEW_H: i32 = 162;
+const PREVIEW_CARD_H: i32 = PREVIEW_H + 24;
+const STATUS_X: i32 = PREVIEW_X + PREVIEW_W + 24;
+const STATUS_W: i32 = CONTENT_X + CONTENT_W - 16 - STATUS_X;
+const VIDEO_LIST_H: i32 = 106;
+const AUDIO_LIST_H: i32 = 108;
+const AUDIO_CARD_H: i32 = AUDIO_LIST_H + 52;
+const LEVEL_COL_W: i32 = 180;
+const VOLUME_COL_W: i32 = 70;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     General,
-    Video,
-    Audio,
+    Capture,
+    Quality,
     Updates,
 }
 
 const PAGES: [(Page, &str, &str); 4] = [
     (Page::General, "General", "\u{E713}"),
-    (Page::Video, "Video", "\u{E714}"),
-    (Page::Audio, "Audio", "\u{E767}"),
+    (Page::Capture, "Capture", "\u{E714}"),
+    (Page::Quality, "Quality", "\u{E9E9}"),
     (Page::Updates, "Updates", "\u{E895}"),
 ];
 
@@ -166,6 +232,7 @@ struct Fonts {
     small: HFONT,
     section: HFONT,
     title: HFONT,
+    heading: HFONT,
     brand: HFONT,
     icon: HFONT,
 }
@@ -197,6 +264,7 @@ impl Fonts {
             small: make(12, normal, w!("Segoe UI")),
             section: make(14, semibold, w!("Segoe UI")),
             title: make(28, semibold, w!("Segoe UI")),
+            heading: make(18, semibold, w!("Segoe UI")),
             brand: make(20, semibold, w!("Segoe UI")),
             icon: make(16, normal, w!("Segoe MDL2 Assets")),
         }
@@ -217,6 +285,7 @@ impl Fonts {
             self.small,
             self.section,
             self.title,
+            self.heading,
             self.brand,
             self.icon,
         ] {
@@ -247,19 +316,85 @@ pub struct Input {
     pub owner: HWND,
 }
 
+/// A running application with a window.
+#[derive(Clone)]
+struct AppEntry {
+    exe: String,
+    /// Full path of the executable (for its icon).
+    path: String,
+    /// Product name, or the executable name without ".exe".
+    label: String,
+}
+
+/// What the video can follow.
+#[derive(Clone, Debug)]
+enum VideoChoice {
+    /// GDI device name of a monitor ("" only when no monitor could be listed).
+    Monitor(String),
+    /// Executable whose window is recorded.
+    App(String),
+}
+
+impl PartialEq for VideoChoice {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Monitor(a), Self::Monitor(b)) | (Self::App(a), Self::App(b)) => {
+                a.eq_ignore_ascii_case(b)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// One tile of the video source gallery.
+struct VideoItem {
+    choice: VideoChoice,
+    label: String,
+    primary: bool,
+    /// Monitor area on the virtual desktop (monitors only).
+    screen: RECT,
+    /// Executable path, when the application is running.
+    path: Option<String>,
+}
+
 #[derive(Clone, PartialEq)]
 enum RowKind {
     System,
     DefaultMicrophone,
-    Microphone(String),
+    Microphone {
+        id: String,
+        name: String,
+        connected: bool,
+    },
     Application(String),
 }
 
 struct SourceRow {
     kind: RowKind,
-    name: String,
     volume: u32,
     checked: bool,
+}
+
+/// What the level column of an audio row shows.
+#[derive(Clone, Copy, PartialEq)]
+enum MeterView {
+    /// The recording does not include this source.
+    Idle,
+    /// Included, but not capturing (device missing, application closed).
+    Unavailable,
+    /// Peak level, 0.0 to 1.0, with a slow fall.
+    Level(f32),
+}
+
+/// The recording state shown next to the preview.
+#[derive(Default)]
+struct Live {
+    /// Whether the state has been read at least once.
+    known: bool,
+    recording: bool,
+    error: Option<String>,
+    target: VideoTarget,
+    video_info: String,
 }
 
 struct Controls {
@@ -267,8 +402,7 @@ struct Controls {
     hotkey: HWND,
     output: HWND,
     autostart: HWND,
-    record: HWND,
-    window_app: HWND,
+    video_list: HWND,
     method: HWND,
     resolution: HWND,
     fps: HWND,
@@ -277,7 +411,7 @@ struct Controls {
     sources: HWND,
     volume: HWND,
     volume_label: HWND,
-    app_picker: HWND,
+    add_app: HWND,
     separate: HWND,
     audio_bitrate: HWND,
     check_updates: HWND,
@@ -297,11 +431,24 @@ struct Settings {
     texts: Vec<Text>,
     cards: Vec<Card>,
     page_controls: Vec<(Page, HWND)>,
-    monitors: Vec<String>,
     resolutions: Vec<u32>,
     frame_rates: Vec<u32>,
+    apps: Vec<AppEntry>,
+    video_items: Vec<VideoItem>,
+    video_selected: usize,
+    /// Tile of what the recording captures right now.
+    recorded_item: Option<usize>,
     rows: Vec<SourceRow>,
     selected: Option<usize>,
+    status: Option<Arc<Status>>,
+    meters: Vec<(SourceKind, Arc<Meter>)>,
+    views: Vec<MeterView>,
+    live: Live,
+    ticks: u32,
+    /// Window shown in the preview when an application is selected.
+    preview_hwnd: Option<HWND>,
+    /// Slow ticks until the next search for that window.
+    preview_lookup: u32,
     saved: bool,
     c: Controls,
 }
@@ -362,7 +509,7 @@ pub fn is_dialog_message(msg: &MSG) -> bool {
     unsafe { IsDialogMessageW(hwnd, msg) }.as_bool()
 }
 
-/// The configuration produced by the last "Save".
+/// The configuration produced by the last "Save" or "Apply".
 pub fn take_result() -> Option<Config> {
     RESULT.with(|cell| cell.borrow_mut().take())
 }
@@ -424,9 +571,9 @@ pub fn open(input: Input) -> Result<()> {
     };
     STATE.with(|cell| *cell.borrow_mut() = Some(state));
     OPEN_HWND.with(|cell| cell.set(hwnd.0 as isize));
-    with_state(|s| s.show_page(Page::General));
-
+    with_state(|s| s.show_page(Page::Capture));
     unsafe {
+        let _ = SetTimer(Some(hwnd), TIMER_ID, TIMER_MS, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
     }
@@ -444,6 +591,10 @@ fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
         right: x + w,
         bottom: y + h,
     }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Lays out one page from top to bottom.
@@ -513,6 +664,34 @@ impl Builder<'_> {
             false,
         );
         self.y += SECTION_H;
+    }
+
+    /// A section title with buttons (label, width, id) on the right.
+    fn section_with_buttons(
+        &mut self,
+        title: &str,
+        buttons: &[(&str, i32, i32)],
+    ) -> Result<Vec<HWND>> {
+        if self.y > CONTENT_TOP {
+            self.y += 10;
+        }
+        self.text(
+            rect(CONTENT_X + 2, self.y + 6, CONTENT_W / 2, 22),
+            title,
+            FontKind::Section,
+            TEXT,
+            false,
+        );
+        let mut right = CONTENT_X + CONTENT_W;
+        let mut made = Vec::new();
+        for (label, width, id) in buttons.iter().rev() {
+            right -= width;
+            made.push(self.button(label, right, self.y, *width, *id)?);
+            right -= 8;
+        }
+        made.reverse();
+        self.y += SECTION_H;
+        Ok(made)
     }
 
     /// A card with a title, an optional description and room on the right
@@ -601,22 +780,9 @@ impl Builder<'_> {
     }
 
     fn combo(&mut self, slot: &Slot, w: i32, items: &[String], selected: usize) -> Result<HWND> {
-        self.combo_styled(slot, w, items, selected, CBS_DROPDOWNLIST as u32, 0)
+        self.combo_at(slot.x(w), slot.y(FIELD_H) + 1, w, items, selected)
     }
 
-    fn combo_styled(
-        &mut self,
-        slot: &Slot,
-        w: i32,
-        items: &[String],
-        selected: usize,
-        kind: u32,
-        id: i32,
-    ) -> Result<HWND> {
-        self.combo_at(slot.x(w), slot.y(FIELD_H) + 1, w, items, selected, kind, id)
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn combo_at(
         &mut self,
         x: i32,
@@ -624,18 +790,16 @@ impl Builder<'_> {
         w: i32,
         items: &[String],
         selected: usize,
-        kind: u32,
-        id: i32,
     ) -> Result<HWND> {
         let combo = self.make(
             WC_COMBOBOXW,
             "",
-            kind | WS_VSCROLL.0 | WS_TABSTOP.0,
+            CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
             x,
             y,
             w,
             300,
-            id,
+            0,
         )?;
         for item in items {
             let text = HSTRING::from(item.as_str());
@@ -795,65 +959,110 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
     );
     let autostart = b.toggle(&slot, config.start_with_windows)?;
 
-    // Video -------------------------------------------------------------
-    b.begin_page(Page::Video, "Video");
-    b.section("Source");
-    let monitor_list = d3d::list_monitors().unwrap_or_default();
-    let mut monitors = vec![String::new()];
-    let mut record_labels = vec!["Primary monitor".to_string()];
-    for m in &monitor_list {
-        monitors.push(m.output_name.clone());
-        record_labels.push(format!("Monitor {}", m.label()));
-    }
-    record_labels.push("An application's window".into());
-    let record_index = if !config.video.window_app.is_empty() {
-        record_labels.len() - 1
-    } else {
-        monitors
-            .iter()
-            .position(|n| !n.is_empty() && n.eq_ignore_ascii_case(&config.video.monitor))
-            .unwrap_or(0)
-    };
-    let slot = b.row(
-        "Record",
-        "A whole monitor, or only the window of one application.",
-        240,
-    );
-    let record = b.combo_styled(
-        &slot,
-        240,
-        &record_labels,
-        record_index,
-        CBS_DROPDOWNLIST as u32,
-        ID_RECORD,
+    // Capture -----------------------------------------------------------
+    b.begin_page(Page::Capture, "Capture");
+    // The preview card is painted (see paint_capture).
+    b.block(PREVIEW_CARD_H);
+    b.section_with_buttons("Video source", &[("Refresh", 90, ID_REFRESH)])?;
+    let card = b.block(VIDEO_LIST_H + 12);
+    let video_list = b.make(
+        WC_LISTVIEWW,
+        "",
+        LVS_ICON | LVS_AUTOARRANGE | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP.0,
+        card.left + 6,
+        card.top + 6,
+        CONTENT_W - 12,
+        VIDEO_LIST_H,
+        ID_VIDEO_LIST,
     )?;
-    let slot = b.row(
-        "Application",
-        "Executable to follow, e.g. game.exe. The monitor is recorded while it is closed.",
-        240,
+    let _ = unsafe { SetWindowTheme(video_list, w!("Explorer"), PCWSTR::null()) };
+    let ex = LVS_EX_DOUBLEBUFFER as isize;
+    send(video_list, LVM_SETEXTENDEDLISTVIEWSTYLE, ex as usize, ex);
+    let spacing = (scale(76, dpi) << 16) | scale(110, dpi);
+    send(video_list, LVM_SETICONSPACING, 0, spacing as isize);
+
+    let buttons = b.section_with_buttons(
+        "Audio sources",
+        &[
+            ("Add application...", 140, ID_ADD_APP),
+            ("Remove", 84, ID_REMOVE_APP),
+        ],
+    )?;
+    let add_app = buttons.first().copied().unwrap_or_default();
+    let card = b.block(AUDIO_CARD_H);
+    let list_w = CONTENT_W - 12;
+    let sources = b.make(
+        WC_LISTVIEWW,
+        "",
+        LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_TABSTOP.0,
+        card.left + 6,
+        card.top + 6,
+        list_w,
+        AUDIO_LIST_H,
+        ID_SOURCES,
+    )?;
+    let _ = unsafe { SetWindowTheme(sources, w!("Explorer"), PCWSTR::null()) };
+    let ex = (LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize;
+    send(sources, LVM_SETEXTENDEDLISTVIEWSTYLE, ex as usize, ex);
+    let columns = [
+        (
+            "Source",
+            list_w - LEVEL_COL_W - VOLUME_COL_W - 22,
+            LVCFMT_LEFT,
+        ),
+        ("Level", LEVEL_COL_W, LVCFMT_LEFT),
+        ("Volume", VOLUME_COL_W, LVCFMT_RIGHT),
+    ];
+    for (index, (title, width, format)) in columns.into_iter().enumerate() {
+        let mut text = wide(title);
+        let column = LVCOLUMNW {
+            mask: LVCF_WIDTH | LVCF_TEXT | LVCF_FMT,
+            fmt: format,
+            cx: scale(width, dpi),
+            pszText: PWSTR(text.as_mut_ptr()),
+            ..Default::default()
+        };
+        send(
+            sources,
+            LVM_INSERTCOLUMNW,
+            index,
+            &column as *const _ as isize,
+        );
+    }
+    let row_top = card.top + AUDIO_LIST_H + 12;
+    b.text(
+        rect(CONTENT_X + 12, row_top, 300, 30),
+        "Volume of the selected source",
+        FontKind::Body,
+        TEXT,
+        false,
     );
-    let window_app = b.combo_styled(
-        &slot,
-        240,
-        &running_apps(),
-        usize::MAX,
-        CBS_DROPDOWN as u32 | ES_AUTOHSCROLL as u32,
+    let volume = b.make(
+        TRACKBAR_CLASSW,
+        "",
+        TBS_HORZ | TBS_NOTICKS | WS_TABSTOP.0,
+        CONTENT_X + CONTENT_W - 12 - 48 - 4 - 220,
+        row_top,
+        220,
+        30,
+        ID_VOLUME,
+    )?;
+    send(volume, TBM_SETRANGEMIN, 0, 0);
+    send(volume, TBM_SETRANGEMAX, 1, 200);
+    let volume_label = b.make(
+        WC_STATICW,
+        "",
+        SS_CENTERIMAGE,
+        CONTENT_X + CONTENT_W - 12 - 48,
+        row_top + 4,
+        48,
+        22,
         0,
     )?;
-    util::set_window_text(window_app, &config.video.window_app);
-    let slot = b.row(
-        "Capture method",
-        "Desktop Duplication has no border. Graphics Capture also sees covered windows.",
-        240,
-    );
-    let method_labels: Vec<String> = CAPTURE_METHODS.iter().map(|(_, l)| l.to_string()).collect();
-    let method_index = CAPTURE_METHODS
-        .iter()
-        .position(|(id, _)| *id == config.video.capture_method)
-        .unwrap_or(0);
-    let method = b.combo(&slot, 240, &method_labels, method_index)?;
 
-    b.section("Quality");
+    // Quality -----------------------------------------------------------
+    b.begin_page(Page::Quality, "Quality");
+    b.section("Video");
     let mut resolutions: Vec<u32> = RESOLUTIONS.iter().map(|(h, _)| *h).collect();
     let mut resolution_labels: Vec<String> =
         RESOLUTIONS.iter().map(|(_, l)| l.to_string()).collect();
@@ -885,8 +1094,6 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
         150,
         &resolution_labels,
         resolution_index,
-        CBS_DROPDOWNLIST as u32,
-        0,
     )?;
     let fps = b.combo(&slot, 110, &fps_labels, fps_index)?;
     let slot = b.row(
@@ -895,82 +1102,21 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
         96,
     );
     let bitrate = b.number(&slot, config.video.bitrate_mbps, 1, 150)?;
+    let slot = b.row(
+        "Capture method",
+        "Desktop Duplication has no border. Graphics Capture also sees covered windows.",
+        240,
+    );
+    let method_labels: Vec<String> = CAPTURE_METHODS.iter().map(|(_, l)| l.to_string()).collect();
+    let method_index = CAPTURE_METHODS
+        .iter()
+        .position(|(id, _)| *id == config.video.capture_method)
+        .unwrap_or(0);
+    let method = b.combo(&slot, 240, &method_labels, method_index)?;
     let slot = b.row("Show the mouse cursor", "", TOGGLE_W + 44);
     let cursor = b.toggle(&slot, config.video.capture_cursor)?;
 
-    // Audio -------------------------------------------------------------
-    b.begin_page(Page::Audio, "Audio");
-    b.section("Sources");
-    let rows = source_rows(&config);
-    let list_card = b.block(LIST_H);
-    let sources = b.make(
-        WC_LISTVIEWW,
-        "",
-        LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP.0,
-        list_card.left + 8,
-        list_card.top + 8,
-        CONTENT_W - 16,
-        LIST_H - 16,
-        ID_SOURCES,
-    )?;
-    let _ = unsafe { SetWindowTheme(sources, w!("Explorer"), PCWSTR::null()) };
-    let ex = (LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize;
-    send(sources, LVM_SETEXTENDEDLISTVIEWSTYLE, ex as usize, ex);
-    let column = LVCOLUMNW {
-        mask: LVCF_WIDTH,
-        cx: scale(CONTENT_W - 16 - 24, dpi),
-        ..Default::default()
-    };
-    send(sources, LVM_INSERTCOLUMNW, 0, &column as *const _ as isize);
-
-    let slot = b.row("Volume", "Of the source selected in the list.", 200 + 52);
-    let volume = b.make(
-        TRACKBAR_CLASSW,
-        "",
-        TBS_HORZ | TBS_NOTICKS | WS_TABSTOP.0,
-        slot.x(200 + 52),
-        slot.y(30),
-        200,
-        30,
-        ID_VOLUME,
-    )?;
-    send(volume, TBM_SETRANGEMIN, 0, 0);
-    send(volume, TBM_SETRANGEMAX, 1, 200);
-    let volume_label = b.make(
-        WC_STATICW,
-        "",
-        SS_CENTERIMAGE,
-        slot.x(48),
-        slot.y(22),
-        48,
-        22,
-        0,
-    )?;
-
-    let slot = b.row(
-        "Application audio",
-        "What one program plays, in its own track.",
-        176 + 8 + 64 + 8 + 80,
-    );
-    let app_picker = b.combo_at(
-        slot.x(176 + 8 + 64 + 8 + 80),
-        slot.y(FIELD_H) + 1,
-        176,
-        &running_apps(),
-        usize::MAX,
-        CBS_DROPDOWN as u32 | ES_AUTOHSCROLL as u32,
-        0,
-    )?;
-    b.button(
-        "Add",
-        slot.x(64 + 8 + 80),
-        slot.y(FIELD_H + 2),
-        64,
-        ID_ADD_APP,
-    )?;
-    b.button("Remove", slot.x(80), slot.y(FIELD_H + 2), 80, ID_REMOVE_APP)?;
-
-    b.section("Tracks");
+    b.section("Audio");
     let slot = b.row(
         "Separate tracks",
         "Track 1 is the mix; each source also gets its own track, for editing.",
@@ -1021,13 +1167,16 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
 
     // Footer (on every page) --------------------------------------------
     let footer_y = CLIENT_H - FOOTER_H + (FOOTER_H - 32) / 2;
+    let footer_x = |slot_from_right: i32| {
+        CLIENT_W - 28 - FOOTER_BUTTON_W - slot_from_right * (FOOTER_BUTTON_W + 8)
+    };
     let save = b.make(
         WC_BUTTONW,
         "Save",
-        windows::Win32::UI::WindowsAndMessaging::BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0,
-        CLIENT_W - 28 - 2 * 100 - 8,
+        BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0,
+        footer_x(2),
         footer_y,
-        100,
+        FOOTER_BUTTON_W,
         32,
         IDOK.0,
     )?;
@@ -1035,19 +1184,35 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
         WC_BUTTONW,
         "Cancel",
         WS_TABSTOP.0,
-        CLIENT_W - 28 - 100,
+        footer_x(1),
         footer_y,
-        100,
+        FOOTER_BUTTON_W,
         32,
         IDCANCEL.0,
     )?;
+    let apply = b.make(
+        WC_BUTTONW,
+        "Apply",
+        WS_TABSTOP.0,
+        footer_x(0),
+        footer_y,
+        FOOTER_BUTTON_W,
+        32,
+        ID_APPLY,
+    )?;
     // Footer buttons are not tied to a page.
-    page_controls.retain(|(_, h)| *h != save && *h != cancel);
-    for control in [save, cancel] {
+    let footer = [save, cancel, apply];
+    page_controls.retain(|(_, h)| !footer.contains(h));
+    for control in footer {
         unsafe {
             let _ = ShowWindow(control, SW_SHOW);
         }
     }
+
+    let apps = running_apps();
+    let video_items = video_items(&apps, &config, None);
+    let base_choice = choice_from_config(&config, &video_items);
+    let video_selected = index_of(&video_items, &base_choice).unwrap_or(0);
 
     let card_brush = unsafe { CreateSolidBrush(COLORREF(CARD)) };
     let mut state = Settings {
@@ -1057,26 +1222,35 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
         fonts,
         icons,
         card_brush,
+        rows: source_rows(&config),
         base: config,
-        page: Page::General,
+        page: Page::Capture,
         hover: None,
         tracking_mouse: false,
         texts,
         cards,
         page_controls,
-        monitors,
         resolutions,
         frame_rates,
-        rows,
+        apps,
+        video_items,
+        video_selected,
+        recorded_item: None,
         selected: None,
+        status: None,
+        meters: Vec::new(),
+        views: Vec::new(),
+        live: Live::default(),
+        ticks: 0,
+        preview_hwnd: None,
+        preview_lookup: 0,
         saved: false,
         c: Controls {
             buffer,
             hotkey,
             output,
             autostart,
-            record,
-            window_app,
+            video_list,
             method,
             resolution,
             fps,
@@ -1085,27 +1259,138 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
             sources,
             volume,
             volume_label,
-            app_picker,
+            add_app,
             separate,
             audio_bitrate,
             check_updates,
         },
     };
+    state.fill_video_list();
     state.fill_source_list();
-    state.update_window_app_enabled();
     Ok(state)
 }
 
-/// Executables with a visible window, for the application pickers.
-fn running_apps() -> Vec<String> {
-    let mut apps: Vec<String> = process::list_windows()
-        .into_iter()
-        .map(|w| w.exe)
-        .filter(|exe| !exe.eq_ignore_ascii_case("explorer.exe"))
-        .collect();
-    apps.sort_by_key(|a| a.to_lowercase());
-    apps.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+/// Applications with a visible window, one entry per executable.
+fn running_apps() -> Vec<AppEntry> {
+    let mut windows = process::list_windows();
+    windows.retain(|w| !w.exe.eq_ignore_ascii_case("explorer.exe") && w.area > 0);
+    let mut apps: Vec<AppEntry> = Vec::new();
+    for window in windows {
+        if apps.iter().any(|a| a.exe.eq_ignore_ascii_case(&window.exe)) {
+            continue;
+        }
+        let label =
+            process::file_description(&window.path).unwrap_or_else(|| exe_stem(&window.exe));
+        apps.push(AppEntry {
+            exe: window.exe,
+            path: window.path,
+            label,
+        });
+    }
+    apps.sort_by_key(|a| a.label.to_lowercase());
     apps
+}
+
+fn exe_stem(exe: &str) -> String {
+    match exe.len().checked_sub(4) {
+        Some(cut) if exe.is_char_boundary(cut) && exe[cut..].eq_ignore_ascii_case(".exe") => {
+            exe[..cut].to_string()
+        }
+        _ => exe.to_string(),
+    }
+}
+
+/// The video source gallery: every monitor, then every application with a
+/// window, plus the configured application and `keep` if they are closed.
+fn video_items(apps: &[AppEntry], config: &Config, keep: Option<&VideoChoice>) -> Vec<VideoItem> {
+    let monitors = d3d::list_monitors().unwrap_or_default();
+    let mut items: Vec<VideoItem> = monitors
+        .iter()
+        .map(|m| {
+            let short = m.output_name.trim_start_matches(r"\\.\");
+            let number = short
+                .strip_prefix("DISPLAY")
+                .map(|n| format!("Display {n}"))
+                .unwrap_or_else(|| short.to_string());
+            let label = if m.primary && monitors.len() > 1 {
+                format!("{number} (main)")
+            } else {
+                number
+            };
+            VideoItem {
+                choice: VideoChoice::Monitor(m.output_name.clone()),
+                label,
+                primary: m.primary,
+                screen: rect(m.origin.0, m.origin.1, m.width as i32, m.height as i32),
+                path: None,
+            }
+        })
+        .collect();
+    if items.is_empty() {
+        items.push(VideoItem {
+            choice: VideoChoice::Monitor(String::new()),
+            label: "Main display".into(),
+            primary: true,
+            screen: rect(0, 0, unsafe { GetSystemMetrics(SM_CXSCREEN) }, unsafe {
+                GetSystemMetrics(SM_CYSCREEN)
+            }),
+            path: None,
+        });
+    }
+    for app in apps {
+        items.push(VideoItem {
+            choice: VideoChoice::App(app.exe.clone()),
+            label: app.label.clone(),
+            primary: false,
+            screen: RECT::default(),
+            path: Some(app.path.clone()),
+        });
+    }
+    let configured = config.video.window_app.trim();
+    let mut closed: Vec<String> = Vec::new();
+    if !configured.is_empty() {
+        closed.push(configured.to_string());
+    }
+    if let Some(VideoChoice::App(exe)) = keep {
+        closed.push(exe.clone());
+    }
+    for exe in closed {
+        let choice = VideoChoice::App(exe.clone());
+        if index_of(&items, &choice).is_none() {
+            items.push(VideoItem {
+                choice,
+                label: format!("{} (closed)", exe_stem(&exe)),
+                primary: false,
+                screen: RECT::default(),
+                path: None,
+            });
+        }
+    }
+    items
+}
+
+fn index_of(items: &[VideoItem], choice: &VideoChoice) -> Option<usize> {
+    items.iter().position(|i| i.choice == *choice)
+}
+
+/// The gallery choice that matches a configuration.
+fn choice_from_config(config: &Config, items: &[VideoItem]) -> VideoChoice {
+    let app = config.video.window_app.trim();
+    if !app.is_empty() {
+        return VideoChoice::App(app.to_string());
+    }
+    let wanted = config.video.monitor.trim();
+    let found = if wanted.is_empty() {
+        items.iter().find(|i| i.primary)
+    } else {
+        items
+            .iter()
+            .find(|i| i.choice == VideoChoice::Monitor(wanted.to_string()))
+            .or_else(|| items.iter().find(|i| i.primary))
+    };
+    found
+        .map(|i| i.choice.clone())
+        .unwrap_or_else(|| VideoChoice::Monitor(String::new()))
 }
 
 /// Rows of the audio source list: system audio, default microphone, every
@@ -1114,22 +1399,23 @@ fn running_apps() -> Vec<String> {
 fn source_rows(config: &Config) -> Vec<SourceRow> {
     let mut rows = vec![SourceRow {
         kind: RowKind::System,
-        name: "System audio (everything you hear)".into(),
         volume: config.audio.system_volume,
         checked: config.audio.system_audio,
     }];
     let mic = |id: &str| config.audio.microphones.iter().find(|m| m.id == id);
     rows.push(SourceRow {
         kind: RowKind::DefaultMicrophone,
-        name: "Microphone: default device".into(),
         volume: mic("").map(|m| m.volume).unwrap_or(100),
         checked: mic("").is_some(),
     });
     let connected = devices::list_microphones().unwrap_or_default();
     for device in &connected {
         rows.push(SourceRow {
-            kind: RowKind::Microphone(device.id.clone()),
-            name: format!("Microphone: {}", device.name),
+            kind: RowKind::Microphone {
+                id: device.id.clone(),
+                name: device.name.clone(),
+                connected: true,
+            },
             volume: mic(&device.id).map(|m| m.volume).unwrap_or(100),
             checked: mic(&device.id).is_some(),
         });
@@ -1137,25 +1423,35 @@ fn source_rows(config: &Config) -> Vec<SourceRow> {
     for m in &config.audio.microphones {
         if !m.id.is_empty() && !connected.iter().any(|d| d.id == m.id) {
             rows.push(SourceRow {
-                kind: RowKind::Microphone(m.id.clone()),
-                name: format!("Microphone: {} (disconnected)", m.name),
+                kind: RowKind::Microphone {
+                    id: m.id.clone(),
+                    name: m.name.clone(),
+                    connected: false,
+                },
                 volume: m.volume,
                 checked: true,
             });
         }
     }
     for app in &config.audio.applications {
-        rows.push(app_row(app));
+        rows.push(SourceRow {
+            kind: RowKind::Application(app.exe.clone()),
+            volume: app.volume,
+            checked: true,
+        });
     }
     rows
 }
 
-fn app_row(app: &ApplicationConfig) -> SourceRow {
-    SourceRow {
-        kind: RowKind::Application(app.exe.clone()),
-        name: format!("Application: {} ({})", app.display_name(), app.exe),
-        volume: app.volume,
-        checked: true,
+fn row_matches(kind: &RowKind, source: &SourceKind) -> bool {
+    match (kind, source) {
+        (RowKind::System, SourceKind::System) => true,
+        (RowKind::DefaultMicrophone, SourceKind::Microphone { id }) => id.is_empty(),
+        (RowKind::Microphone { id: row_id, .. }, SourceKind::Microphone { id }) => row_id == id,
+        (RowKind::Application(row_exe), SourceKind::Application { exe }) => {
+            row_exe.eq_ignore_ascii_case(exe)
+        }
+        _ => false,
     }
 }
 
@@ -1168,6 +1464,28 @@ fn set_item_state(list: HWND, index: usize, state: u32, mask: u32) {
     send(list, LVM_SETITEMSTATE, index, &item as *const _ as isize);
 }
 
+fn set_subitem_text(list: HWND, index: usize, subitem: i32, text: &str) {
+    let mut text = wide(text);
+    let item = LVITEMW {
+        iSubItem: subitem,
+        pszText: PWSTR(text.as_mut_ptr()),
+        ..Default::default()
+    };
+    send(list, LVM_SETITEMTEXTW, index, &item as *const _ as isize);
+}
+
+fn insert_item(list: HWND, index: usize, text: &str, image: i32) {
+    let mut text = wide(text);
+    let item = LVITEMW {
+        mask: LVIF_TEXT | LVIF_IMAGE,
+        iItem: index as i32,
+        pszText: PWSTR(text.as_mut_ptr()),
+        iImage: image,
+        ..Default::default()
+    };
+    send(list, LVM_INSERTITEMW, 0, &item as *const _ as isize);
+}
+
 fn is_checked(list: HWND, index: usize) -> bool {
     let state = send(
         list,
@@ -1176,6 +1494,58 @@ fn is_checked(list: HWND, index: usize) -> bool {
         LVIS_STATEIMAGEMASK.0 as isize,
     ) as u32;
     (state >> 12) == 2
+}
+
+/// Bounds of a list view subitem (report view), in list client pixels.
+fn subitem_rect(list: HWND, index: usize, subitem: i32) -> Option<RECT> {
+    let mut r = RECT {
+        top: subitem,
+        left: 0, // LVIR_BOUNDS
+        ..Default::default()
+    };
+    (send(list, LVM_GETSUBITEMRECT, index, &mut r as *mut _ as isize) != 0).then_some(r)
+}
+
+/// An image list of `size` pixel icons. Each icon is destroyed once added.
+fn image_list(size: i32, icons: &[HICON]) -> HIMAGELIST {
+    let list = unsafe { ImageList_Create(size, size, ILC_COLOR32, icons.len() as i32, 4) };
+    for &icon in icons {
+        if !icon.is_invalid() {
+            unsafe {
+                ImageList_ReplaceIcon(list, -1, icon);
+                let _ = DestroyIcon(icon);
+            }
+        }
+    }
+    list
+}
+
+/// Sets a list view image list and destroys the one it replaces.
+fn set_image_list(list: HWND, which: u32, images: HIMAGELIST) {
+    let old = send(list, LVM_SETIMAGELIST, which as usize, images.0);
+    if old != 0 {
+        let _ = unsafe { ImageList_Destroy(Some(HIMAGELIST(old as _))) };
+    }
+}
+
+/// The shell icon of an executable.
+fn file_icon(path: &str, small: bool) -> Option<HICON> {
+    let mut info = SHFILEINFOW::default();
+    let size = if small {
+        SHGFI_SMALLICON
+    } else {
+        SHGFI_LARGEICON
+    };
+    let found = unsafe {
+        SHGetFileInfoW(
+            &HSTRING::from(path),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut info),
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | size,
+        )
+    };
+    (found != 0 && !info.hIcon.is_invalid()).then_some(info.hIcon)
 }
 
 fn to_hotkeyf(modifiers: u32) -> usize {
@@ -1219,6 +1589,114 @@ fn invalid(page: Page, message: impl Into<String>) -> Invalid {
     }
 }
 
+/// Position of a peak on a -60..0 dB scale, 0.0 to 1.0.
+fn level_position(peak: f32) -> f32 {
+    if peak <= 0.001 {
+        return 0.0;
+    }
+    ((20.0 * peak.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
+}
+
+/// The largest rectangle with the aspect ratio of `width` x `height`
+/// centered in `area`.
+fn fit(area: RECT, width: i32, height: i32) -> RECT {
+    let (aw, ah) = (area.right - area.left, area.bottom - area.top);
+    if width <= 0 || height <= 0 || aw <= 0 || ah <= 0 {
+        return area;
+    }
+    let (w, h) = if i64::from(aw) * i64::from(height) > i64::from(ah) * i64::from(width) {
+        (
+            (i64::from(ah) * i64::from(width) / i64::from(height)) as i32,
+            ah,
+        )
+    } else {
+        (
+            aw,
+            (i64::from(aw) * i64::from(height) / i64::from(width)) as i32,
+        )
+    };
+    RECT {
+        left: area.left + (aw - w) / 2,
+        top: area.top + (ah - h) / 2,
+        right: area.left + (aw - w) / 2 + w,
+        bottom: area.top + (ah - h) / 2 + h,
+    }
+}
+
+/// Copies a part of the screen (virtual desktop pixels) into `area`.
+fn blit_screen(hdc: HDC, area: RECT, source: RECT) -> bool {
+    let (sw, sh) = (source.right - source.left, source.bottom - source.top);
+    if sw <= 0 || sh <= 0 {
+        return false;
+    }
+    let dst = fit(area, sw, sh);
+    unsafe {
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return false;
+        }
+        SetStretchBltMode(hdc, HALFTONE);
+        let _ = SetBrushOrgEx(hdc, 0, 0, None);
+        let ok = StretchBlt(
+            hdc,
+            dst.left,
+            dst.top,
+            dst.right - dst.left,
+            dst.bottom - dst.top,
+            Some(screen),
+            source.left,
+            source.top,
+            sw,
+            sh,
+            SRCCOPY,
+        )
+        .as_bool();
+        ReleaseDC(None, screen);
+        ok
+    }
+}
+
+/// Draws the client area of another application's window into `area`,
+/// even when it is covered by other windows.
+fn print_window(hdc: HDC, area: RECT, window: HWND) -> bool {
+    let mut client = RECT::default();
+    if unsafe { GetClientRect(window, &mut client) }.is_err() {
+        return false;
+    }
+    let (w, h) = (client.right, client.bottom);
+    if w <= 0 || h <= 0 {
+        return false;
+    }
+    let dst = fit(area, w, h);
+    unsafe {
+        let memory = CreateCompatibleDC(Some(hdc));
+        let bitmap = CreateCompatibleBitmap(hdc, w, h);
+        let old = SelectObject(memory, bitmap.into());
+        let ok = PrintWindow(window, memory, PRINT_WINDOW_FLAGS(PW_CLIENT_FULL)).as_bool();
+        if ok {
+            SetStretchBltMode(hdc, HALFTONE);
+            let _ = SetBrushOrgEx(hdc, 0, 0, None);
+            let _ = StretchBlt(
+                hdc,
+                dst.left,
+                dst.top,
+                dst.right - dst.left,
+                dst.bottom - dst.top,
+                Some(memory),
+                0,
+                0,
+                w,
+                h,
+                SRCCOPY,
+            );
+        }
+        SelectObject(memory, old);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(memory);
+        ok
+    }
+}
+
 impl Settings {
     fn show_page(&mut self, page: Page) {
         self.page = page;
@@ -1232,28 +1710,272 @@ impl Settings {
                 first = Some(*control);
             }
         }
+        if page == Page::Capture {
+            self.ticks = 0;
+            self.refresh_live();
+        }
         let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
         if let Some(control) = first {
             let _ = unsafe { SetFocus(Some(control)) };
         }
     }
 
-    fn fill_source_list(&mut self) {
-        while send(self.c.sources, LVM_DELETEITEM, 0, 0) != 0 {}
-        for (index, row) in self.rows.iter().enumerate() {
-            let mut text: Vec<u16> = row.name.encode_utf16().chain(std::iter::once(0)).collect();
-            let item = LVITEMW {
-                mask: LVIF_TEXT,
-                iItem: index as i32,
-                pszText: PWSTR(text.as_mut_ptr()),
-                ..Default::default()
+    // Video source --------------------------------------------------------
+
+    fn fill_video_list(&mut self) {
+        send(self.c.video_list, LVM_DELETEALLITEMS, 0, 0);
+        let size = unsafe { GetSystemMetrics(SM_CXICON) };
+        let icons: Vec<HICON> = self
+            .video_items
+            .iter()
+            .map(|item| match (&item.choice, &item.path) {
+                (VideoChoice::Monitor(_), _) => icon::glyph(size, GLYPH_MONITOR, (60, 60, 60)),
+                (VideoChoice::App(_), Some(path)) => file_icon(path, false)
+                    .unwrap_or_else(|| icon::glyph(size, GLYPH_APP, (60, 60, 60))),
+                (VideoChoice::App(_), None) => icon::glyph(size, GLYPH_APP, (150, 150, 150)),
+            })
+            .collect();
+        set_image_list(self.c.video_list, LVSIL_NORMAL, image_list(size, &icons));
+        for (index, item) in self.video_items.iter().enumerate() {
+            insert_item(self.c.video_list, index, &item.label, index as i32);
+        }
+        if self.video_selected < self.video_items.len() {
+            let both = LVIS_SELECTED.0 | LVIS_FOCUSED.0;
+            set_item_state(self.c.video_list, self.video_selected, both, both);
+            send(self.c.video_list, LVM_ENSUREVISIBLE, self.video_selected, 0);
+        }
+    }
+
+    /// Lists the running applications again (Refresh button).
+    fn refresh_apps(&mut self) {
+        self.sync_checks();
+        self.apps = running_apps();
+        let current = self
+            .video_items
+            .get(self.video_selected)
+            .map(|i| i.choice.clone());
+        self.video_items = video_items(&self.apps, &self.base, current.as_ref());
+        self.video_selected = current
+            .and_then(|c| index_of(&self.video_items, &c))
+            .unwrap_or(0);
+        self.recorded_item = None;
+        self.fill_video_list();
+        self.fill_source_list();
+        self.preview_hwnd = None;
+        self.preview_lookup = 0;
+        self.refresh_live();
+    }
+
+    fn select_video(&mut self, index: usize) {
+        if index >= self.video_items.len() || index == self.video_selected {
+            return;
+        }
+        self.video_selected = index;
+        self.preview_hwnd = None;
+        self.preview_lookup = 0;
+        self.refresh_live();
+    }
+
+    /// Clicking empty space clears the selection: select the source again.
+    fn keep_video_selection(&self) {
+        let selected = send(
+            self.c.video_list,
+            LVM_GETNEXTITEM,
+            usize::MAX,
+            LVNI_SELECTED as isize,
+        );
+        if selected < 0 && self.video_selected < self.video_items.len() {
+            let both = LVIS_SELECTED.0 | LVIS_FOCUSED.0;
+            set_item_state(self.c.video_list, self.video_selected, both, both);
+        }
+    }
+
+    fn label_of(&self, choice: &VideoChoice) -> String {
+        match index_of(&self.video_items, choice) {
+            Some(i) => self.video_items[i].label.clone(),
+            None => match choice {
+                VideoChoice::App(exe) => exe_stem(exe),
+                VideoChoice::Monitor(name) => name.trim_start_matches(r"\\.\").to_string(),
+            },
+        }
+    }
+
+    // Live state ----------------------------------------------------------
+
+    fn on_timer(&mut self) {
+        if self.page != Page::Capture {
+            return;
+        }
+        if self.ticks.is_multiple_of(SLOW_TICKS) {
+            self.refresh_live();
+        }
+        self.ticks = self.ticks.wrapping_add(1);
+        self.update_meters();
+    }
+
+    /// Reads the recording state, finds the window to preview and repaints
+    /// the preview card.
+    fn refresh_live(&mut self) {
+        // None: the app state is busy; keep what we have.
+        if let Some(status) = super::live_status() {
+            self.status = status;
+        }
+        self.live = match &self.status {
+            Some(status) => Live {
+                known: true,
+                recording: true,
+                error: status.error(),
+                target: status.target(),
+                video_info: status.video_info(),
+            },
+            None => Live {
+                known: true,
+                ..Live::default()
+            },
+        };
+        self.meters = self.status.as_ref().map(|s| s.meters()).unwrap_or_default();
+
+        let recorded = if self.live.recording && !self.live.target.monitor.is_empty() {
+            let choice = match &self.live.target.window_exe {
+                Some(exe) => VideoChoice::App(exe.clone()),
+                None => VideoChoice::Monitor(self.live.target.monitor.clone()),
             };
-            send(
-                self.c.sources,
-                LVM_INSERTITEMW,
-                0,
-                &item as *const _ as isize,
-            );
+            index_of(&self.video_items, &choice)
+        } else {
+            None
+        };
+        if recorded != self.recorded_item {
+            self.recorded_item = recorded;
+            let _ = unsafe { InvalidateRect(Some(self.c.video_list), None, false) };
+        }
+
+        match self.video_items.get(self.video_selected).map(|i| &i.choice) {
+            Some(VideoChoice::App(exe)) => {
+                let valid = self
+                    .preview_hwnd
+                    .is_some_and(|h| unsafe { IsWindow(Some(h)) }.as_bool());
+                if !valid {
+                    self.preview_hwnd = None;
+                    if self.preview_lookup == 0 {
+                        self.preview_hwnd = process::find_window(exe);
+                        self.preview_lookup = 4;
+                    } else {
+                        self.preview_lookup -= 1;
+                    }
+                }
+            }
+            _ => self.preview_hwnd = None,
+        }
+
+        let card = self.scaled(rect(CONTENT_X, CONTENT_TOP, CONTENT_W, PREVIEW_CARD_H));
+        let _ = unsafe { InvalidateRect(Some(self.hwnd), Some(&card), false) };
+    }
+
+    fn update_meters(&mut self) {
+        self.views.resize(self.rows.len(), MeterView::Idle);
+        for (index, row) in self.rows.iter().enumerate() {
+            let meter = self
+                .meters
+                .iter()
+                .find(|(kind, _)| row_matches(&row.kind, kind))
+                .map(|(_, m)| m);
+            let old = self.views[index];
+            let view = match meter {
+                None => MeterView::Idle,
+                Some(meter) => {
+                    let peak = meter.take_peak();
+                    if meter.is_active() {
+                        let previous = match old {
+                            MeterView::Level(v) => v,
+                            _ => 0.0,
+                        };
+                        MeterView::Level(peak.max(previous * 0.75))
+                    } else {
+                        MeterView::Unavailable
+                    }
+                }
+            };
+            let changed = match (old, view) {
+                (MeterView::Level(a), MeterView::Level(b)) => {
+                    (level_position(a) - level_position(b)).abs() > 0.004
+                }
+                (a, b) => a != b,
+            };
+            self.views[index] = view;
+            if changed && let Some(r) = subitem_rect(self.c.sources, index, 1) {
+                let _ = unsafe { InvalidateRect(Some(self.c.sources), Some(&r), false) };
+            }
+        }
+    }
+
+    // Audio sources ---------------------------------------------------------
+
+    fn app_label(&self, exe: &str) -> String {
+        if let Some(app) = self.apps.iter().find(|a| a.exe.eq_ignore_ascii_case(exe)) {
+            return app.label.clone();
+        }
+        self.base
+            .audio
+            .applications
+            .iter()
+            .find(|a| a.exe.eq_ignore_ascii_case(exe))
+            .map(ApplicationConfig::display_name)
+            .unwrap_or_else(|| exe_stem(exe))
+    }
+
+    fn row_label(&self, row: &SourceRow) -> String {
+        match &row.kind {
+            RowKind::System => "System audio (everything you hear)".into(),
+            RowKind::DefaultMicrophone => "Default microphone".into(),
+            RowKind::Microphone {
+                name, connected, ..
+            } => {
+                if *connected {
+                    name.clone()
+                } else {
+                    format!("{name} (disconnected)")
+                }
+            }
+            RowKind::Application(exe) => format!("{} ({exe})", self.app_label(exe)),
+        }
+    }
+
+    fn fill_source_list(&mut self) {
+        send(self.c.sources, LVM_DELETEALLITEMS, 0, 0);
+        let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        let gray = (70, 70, 70);
+        let mut icons = vec![
+            icon::glyph(size, GLYPH_SPEAKER, gray),
+            icon::glyph(size, GLYPH_MICROPHONE, gray),
+            icon::glyph(size, GLYPH_APP, gray),
+        ];
+        let mut images = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            let image = match &row.kind {
+                RowKind::System => 0,
+                RowKind::DefaultMicrophone | RowKind::Microphone { .. } => 1,
+                RowKind::Application(exe) => {
+                    let found = self
+                        .apps
+                        .iter()
+                        .find(|a| a.exe.eq_ignore_ascii_case(exe))
+                        .and_then(|a| file_icon(&a.path, true));
+                    match found {
+                        Some(icon) => {
+                            icons.push(icon);
+                            icons.len() as i32 - 1
+                        }
+                        None => 2,
+                    }
+                }
+            };
+            images.push(image);
+        }
+        set_image_list(self.c.sources, LVSIL_SMALL, image_list(size, &icons));
+
+        for (index, row) in self.rows.iter().enumerate() {
+            insert_item(self.c.sources, index, &self.row_label(row), images[index]);
+            set_subitem_text(self.c.sources, index, 2, &format!("{}%", row.volume));
             set_item_state(
                 self.c.sources,
                 index,
@@ -1261,19 +1983,14 @@ impl Settings {
                 LVIS_STATEIMAGEMASK.0,
             );
         }
+        self.views = vec![MeterView::Idle; self.rows.len()];
         let select = self
             .selected
             .unwrap_or(0)
             .min(self.rows.len().saturating_sub(1));
         if !self.rows.is_empty() {
-            set_item_state(
-                self.c.sources,
-                select,
-                LVIS_SELECTED.0 | LVIS_FOCUSED.0,
-                LVIS_SELECTED.0 | LVIS_FOCUSED.0,
-            );
-        }
-        if !self.rows.is_empty() {
+            let both = LVIS_SELECTED.0 | LVIS_FOCUSED.0;
+            set_item_state(self.c.sources, select, both, both);
             send(self.c.sources, LVM_ENSUREVISIBLE, select, 0);
         }
         self.select_row((!self.rows.is_empty()).then_some(select));
@@ -1307,23 +2024,45 @@ impl Settings {
     fn on_volume_changed(&mut self) {
         if let Some(i) = self.selected {
             let pos = send(self.c.volume, TBM_GETPOS, 0, 0).clamp(0, 200) as u32;
-            self.rows[i].volume = pos;
+            if self.rows[i].volume != pos {
+                self.rows[i].volume = pos;
+                set_subitem_text(self.c.sources, i, 2, &format!("{pos}%"));
+            }
             self.update_volume_label();
         }
     }
 
-    fn add_application(&mut self) -> Option<String> {
-        let mut exe = util::window_text(self.c.app_picker).trim().to_string();
-        if exe.is_empty() {
-            return Some(
-                "Pick a running application from the list or type the name of its \
-                 executable, e.g. discord.exe."
-                    .into(),
-            );
+    /// Entries for the "Add application" menu: (label, exe), the recorded
+    /// window's application first.
+    fn app_menu_entries(&self) -> Vec<(String, String)> {
+        let added = |exe: &str| {
+            self.rows
+                .iter()
+                .any(|r| matches!(&r.kind, RowKind::Application(e) if e.eq_ignore_ascii_case(exe)))
+        };
+        let mut entries: Vec<(String, String)> = Vec::new();
+        if let Some(VideoChoice::App(exe)) =
+            self.video_items.get(self.video_selected).map(|i| &i.choice)
+            && !added(exe)
+        {
+            entries.push((
+                format!("{} (the recorded window)", self.app_label(exe)),
+                exe.clone(),
+            ));
         }
-        if !exe.to_ascii_lowercase().ends_with(".exe") {
-            exe.push_str(".exe");
+        for app in &self.apps {
+            if !added(&app.exe)
+                && !entries
+                    .iter()
+                    .any(|(_, e)| e.eq_ignore_ascii_case(&app.exe))
+            {
+                entries.push((format!("{} ({})", app.label, app.exe), app.exe.clone()));
+            }
         }
+        entries
+    }
+
+    fn add_application(&mut self, exe: String) -> Option<String> {
         self.sync_checks();
         let exists = self
             .rows
@@ -1332,13 +2071,13 @@ impl Settings {
         if exists {
             return Some(format!("{exe} is already in the list."));
         }
-        self.rows.push(app_row(&ApplicationConfig {
-            exe,
-            ..Default::default()
-        }));
+        self.rows.push(SourceRow {
+            kind: RowKind::Application(exe),
+            volume: 100,
+            checked: true,
+        });
         self.selected = Some(self.rows.len() - 1);
         self.fill_source_list();
-        util::set_window_text(self.c.app_picker, "");
         None
     }
 
@@ -1356,13 +2095,6 @@ impl Settings {
         self.selected = Some(index.saturating_sub(1));
         self.fill_source_list();
         None
-    }
-
-    fn update_window_app_enabled(&self) {
-        let window_mode = Self::combo_index(self.c.record) == self.monitors.len();
-        unsafe {
-            let _ = EnableWindow(self.c.window_app, window_mode);
-        }
     }
 
     fn combo_index(combo: HWND) -> usize {
@@ -1425,22 +2157,29 @@ impl Settings {
         config.output_dir = output;
         config.start_with_windows = toggle_on(self.c.autostart);
 
-        let record = Self::combo_index(self.c.record);
-        if record < self.monitors.len() {
-            config.video.monitor = self.monitors[record].clone();
-            config.video.window_app.clear();
-        } else {
-            let mut exe = util::window_text(self.c.window_app).trim().to_string();
-            if exe.is_empty() {
+        match self.video_items.get(self.video_selected) {
+            Some(VideoItem {
+                choice: VideoChoice::Monitor(name),
+                primary,
+                ..
+            }) => {
+                config.video.monitor = if *primary {
+                    String::new()
+                } else {
+                    name.clone()
+                };
+                config.video.window_app.clear();
+            }
+            Some(VideoItem {
+                choice: VideoChoice::App(exe),
+                ..
+            }) => config.video.window_app = exe.clone(),
+            None => {
                 return Err(invalid(
-                    Page::Video,
-                    "Choose the application whose window should be recorded.",
+                    Page::Capture,
+                    "Choose what to record in the video source list.",
                 ));
             }
-            if !exe.to_ascii_lowercase().ends_with(".exe") {
-                exe.push_str(".exe");
-            }
-            config.video.window_app = exe;
         }
         config.video.capture_method = CAPTURE_METHODS
             .get(Self::combo_index(self.c.method))
@@ -1459,10 +2198,10 @@ impl Settings {
         let bitrate: u32 = util::window_text(self.c.bitrate)
             .trim()
             .parse()
-            .map_err(|_| invalid(Page::Video, "The video bitrate must be a number."))?;
+            .map_err(|_| invalid(Page::Quality, "The video bitrate must be a number."))?;
         if !(1..=150).contains(&bitrate) {
             return Err(invalid(
-                Page::Video,
+                Page::Quality,
                 "The video bitrate must be between 1 and 150 Mbps.",
             ));
         }
@@ -1486,15 +2225,10 @@ impl Settings {
                         volume: row.volume,
                     })
                 }
-                RowKind::Microphone(id) if row.checked => {
-                    let name = row
-                        .name
-                        .trim_start_matches("Microphone: ")
-                        .trim_end_matches(" (disconnected)")
-                        .to_string();
+                RowKind::Microphone { id, name, .. } if row.checked => {
                     config.audio.microphones.push(MicrophoneConfig {
                         id: id.clone(),
-                        name,
+                        name: name.clone(),
                         volume: row.volume,
                     })
                 }
@@ -1615,6 +2349,9 @@ impl Settings {
                 draw_text(hdc, r, &t.text, self.fonts.get(t.font), t.color, false);
             }
         }
+        if self.page == Page::Capture {
+            self.paint_capture(hdc);
+        }
 
         // Footer.
         let footer_top = d(CLIENT_H - FOOTER_H);
@@ -1633,7 +2370,7 @@ impl Settings {
             RECT {
                 left: d(CONTENT_X),
                 top: footer_top,
-                right: d(CLIENT_W - 28 - 2 * 100 - 24),
+                right: d(CLIENT_W - 28 - 3 * (FOOTER_BUTTON_W + 8) - 16),
                 bottom: client.bottom,
             },
             "Video and audio changes restart the recording.",
@@ -1641,6 +2378,138 @@ impl Settings {
             TEXT_SECONDARY,
             false,
         );
+    }
+
+    /// The preview and the recording state, on the first card.
+    fn paint_capture(&self, hdc: HDC) {
+        let area = self.scaled(rect(PREVIEW_X, PREVIEW_Y, PREVIEW_W, PREVIEW_H));
+        self.draw_preview(hdc, area);
+
+        let at = |dy: i32, h: i32| self.scaled(rect(STATUS_X, CONTENT_TOP + dy, STATUS_W, h));
+        let live = &self.live;
+        let (caption, dot, name) = if !live.known {
+            ("", IDLE_DOT, "Checking...".to_string())
+        } else if !live.recording {
+            (
+                "NOT RECORDING",
+                IDLE_DOT,
+                "Recording is stopped".to_string(),
+            )
+        } else {
+            let name = match &live.target.window_exe {
+                Some(exe) => self.label_of(&VideoChoice::App(exe.clone())),
+                None if live.target.monitor.is_empty() => "Starting...".to_string(),
+                None => self.label_of(&VideoChoice::Monitor(live.target.monitor.clone())),
+            };
+            let dot = if live.error.is_some() {
+                WARNING
+            } else {
+                RECORDING
+            };
+            ("RECORDING NOW", dot, name)
+        };
+        unsafe { SetBkMode(hdc, TRANSPARENT) };
+        draw_text(
+            hdc,
+            at(14, 16),
+            caption,
+            self.fonts.small,
+            TEXT_SECONDARY,
+            false,
+        );
+        let dot_rect = self.scaled(rect(STATUS_X, CONTENT_TOP + 41, 10, 10));
+        ellipse(hdc, dot_rect, dot);
+        let name_rect = self.scaled(rect(STATUS_X + 18, CONTENT_TOP + 32, STATUS_W - 18, 28));
+        draw_text(hdc, name_rect, &name, self.fonts.heading, TEXT, false);
+
+        let detail = match &live.error {
+            Some(error) => error.clone(),
+            None => live.video_info.clone(),
+        };
+        draw_wrapped(hdc, at(62, 34), &detail, self.fonts.small, TEXT_SECONDARY);
+        if let Some(exe) = &live.target.waiting_for {
+            let monitor = self.label_of(&VideoChoice::Monitor(live.target.monitor.clone()));
+            let text = format!(
+                "{} has no window open: {monitor} is recorded until it opens one.",
+                self.app_label(exe)
+            );
+            draw_wrapped(hdc, at(96, 34), &text, self.fonts.small, TEXT_SECONDARY);
+        }
+        if live.recording {
+            let audio = match self.meters.len() {
+                0 => "Audio: off".to_string(),
+                1 => "Audio: 1 source".to_string(),
+                n => format!("Audio: {n} sources"),
+            };
+            draw_text(
+                hdc,
+                at(132, 18),
+                &audio,
+                self.fonts.small,
+                TEXT_SECONDARY,
+                false,
+            );
+        }
+
+        let saved = choice_from_config(&self.base, &self.video_items);
+        if let Some(item) = self.video_items.get(self.video_selected)
+            && item.choice != saved
+        {
+            let text = format!("Selected: {}. Press Apply to record it.", item.label);
+            draw_wrapped(hdc, at(152, 32), &text, self.fonts.small, ACCENT);
+        }
+    }
+
+    fn draw_preview(&self, hdc: HDC, area: RECT) {
+        let d = |v: i32| scale(v, self.dpi);
+        round_rect(hdc, area, d(6), PREVIEW_BG, None);
+        let Some(item) = self.video_items.get(self.video_selected) else {
+            return;
+        };
+        let message = match &item.choice {
+            VideoChoice::Monitor(_) => {
+                (!blit_screen(hdc, area, item.screen)).then_some("Preview unavailable")
+            }
+            VideoChoice::App(_) => match self.preview_hwnd {
+                None => Some("Not running. Its window appears here when it opens."),
+                Some(h) if unsafe { IsIconic(h) }.as_bool() => {
+                    Some("Minimized. Restore the window to see it.")
+                }
+                Some(h) if unsafe { IsHungAppWindow(h) }.as_bool() => Some("Not responding"),
+                Some(h) => (!print_window(hdc, area, h)).then_some("Preview unavailable"),
+            },
+        };
+        unsafe { SetBkMode(hdc, TRANSPARENT) };
+        if let Some(text) = message {
+            let mid = (area.top + area.bottom) / 2;
+            let r = RECT {
+                left: area.left + d(16),
+                top: mid - d(18),
+                right: area.right - d(16),
+                bottom: mid + d(18),
+            };
+            draw_centered(hdc, r, text, self.fonts.small, PREVIEW_TEXT);
+        }
+        // Name tag in the top-left corner.
+        let label = format!("Preview: {}", item.label);
+        let tag = RECT {
+            left: area.left + d(6),
+            top: area.top + d(6),
+            right: area.right - d(6),
+            bottom: area.top + d(26),
+        };
+        let width = text_width(hdc, &label, self.fonts.small) + d(16);
+        let pill = RECT {
+            right: (tag.left + width).min(tag.right),
+            ..tag
+        };
+        round_rect(hdc, pill, d(10), PREVIEW_BG, None);
+        let text = RECT {
+            left: pill.left + d(8),
+            right: pill.right - d(8),
+            ..pill
+        };
+        draw_text(hdc, text, &label, self.fonts.small, PREVIEW_TEXT, false);
     }
 
     fn draw_toggle(&self, item: &DRAWITEMSTRUCT) {
@@ -1702,6 +2571,154 @@ impl Settings {
             }
         }
     }
+
+    /// NM_CUSTOMDRAW of the two lists: the recording badge on the video
+    /// tile being captured and the level meters of the audio sources.
+    fn custom_draw(&self, draw: &NMLVCUSTOMDRAW) -> isize {
+        let stage = draw.nmcd.dwDrawStage.0;
+        let list = draw.nmcd.hdr.hwndFrom;
+        if list == self.c.video_list {
+            return match stage {
+                CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
+                CDDS_ITEMPREPAINT => CDRF_NOTIFYPOSTPAINT,
+                CDDS_ITEMPOSTPAINT => {
+                    if self.recorded_item == Some(draw.nmcd.dwItemSpec) {
+                        self.draw_badge(draw.nmcd.hdc, draw.nmcd.dwItemSpec);
+                    }
+                    CDRF_DODEFAULT
+                }
+                _ => CDRF_DODEFAULT,
+            };
+        }
+        if list == self.c.sources {
+            return match stage {
+                CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
+                CDDS_ITEMPREPAINT => CDRF_NOTIFYSUBITEMDRAW,
+                s if s == CDDS_ITEMPREPAINT | CDDS_SUBITEM => {
+                    if draw.iSubItem == 1 {
+                        CDRF_NOTIFYPOSTPAINT
+                    } else {
+                        CDRF_DODEFAULT
+                    }
+                }
+                s if s == CDDS_ITEMPOSTPAINT | CDDS_SUBITEM => {
+                    if draw.iSubItem == 1 {
+                        self.draw_meter(draw.nmcd.hdc, draw.nmcd.dwItemSpec);
+                    }
+                    CDRF_DODEFAULT
+                }
+                _ => CDRF_DODEFAULT,
+            };
+        }
+        CDRF_DODEFAULT
+    }
+
+    /// A red dot on the icon of the tile being recorded.
+    fn draw_badge(&self, hdc: HDC, index: usize) {
+        let d = |v: i32| scale(v, self.dpi);
+        let mut r = RECT {
+            left: LVIR_ICON as i32,
+            ..Default::default()
+        };
+        if send(
+            self.c.video_list,
+            LVM_GETITEMRECT,
+            index,
+            &mut r as *mut _ as isize,
+        ) == 0
+        {
+            return;
+        }
+        let icon = unsafe { GetSystemMetrics(SM_CXICON) };
+        let cx = (r.left + r.right) / 2 + icon / 2;
+        let top = r.top + d(2);
+        let size = d(14);
+        let ring = RECT {
+            left: cx - size / 2 - d(2),
+            top: top - d(2),
+            right: cx + size / 2 + d(2),
+            bottom: top + size + d(2),
+        };
+        ellipse(hdc, ring, CARD);
+        let dot = RECT {
+            left: cx - size / 2,
+            top,
+            right: cx + size / 2,
+            bottom: top + size,
+        };
+        ellipse(hdc, dot, RECORDING);
+    }
+
+    fn draw_meter(&self, hdc: HDC, index: usize) {
+        let d = |v: i32| scale(v, self.dpi);
+        let Some(r) = subitem_rect(self.c.sources, index, 1) else {
+            return;
+        };
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        let view = self.views.get(index).copied().unwrap_or(MeterView::Idle);
+        let text_rect = RECT {
+            left: r.left + d(6),
+            right: r.right - d(6),
+            ..r
+        };
+        unsafe { SetBkMode(hdc, TRANSPARENT) };
+        match view {
+            MeterView::Level(peak) => {
+                let mid = (r.top + r.bottom) / 2;
+                let bar = RECT {
+                    left: r.left + d(6),
+                    top: mid - d(3),
+                    right: r.right - d(10),
+                    bottom: mid + d(3),
+                };
+                round_rect(hdc, bar, d(6), METER_TRACK, None);
+                let position = level_position(peak);
+                let width = ((bar.right - bar.left) as f32 * position) as i32;
+                if width >= d(2) {
+                    let color = if peak >= 0.89 {
+                        METER_CLIP
+                    } else if peak >= 0.5 {
+                        METER_HIGH
+                    } else {
+                        METER_LOW
+                    };
+                    let filled = RECT {
+                        right: bar.left + width,
+                        ..bar
+                    };
+                    round_rect(hdc, filled, d(6), color, None);
+                }
+            }
+            MeterView::Unavailable => {
+                let text = match row.kind {
+                    RowKind::Application(_) => "Not running",
+                    _ => "Unavailable",
+                };
+                draw_text(
+                    hdc,
+                    text_rect,
+                    text,
+                    self.fonts.small,
+                    TEXT_SECONDARY,
+                    false,
+                );
+            }
+            MeterView::Idle => {
+                if is_checked(self.c.sources, index) {
+                    draw_text(
+                        hdc,
+                        text_rect,
+                        "Starts when applied",
+                        self.fonts.small,
+                        TEXT_SECONDARY,
+                        false,
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn fill(hdc: HDC, r: RECT, color: u32) {
@@ -1758,11 +2775,7 @@ fn draw_text(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32, right: 
     unsafe {
         let old = SelectObject(hdc, font.into());
         SetTextColor(hdc, COLORREF(color));
-        let align = if right {
-            windows::Win32::Graphics::Gdi::DT_RIGHT
-        } else {
-            DT_LEFT
-        };
+        let align = if right { DT_RIGHT } else { DT_LEFT };
         DrawTextW(
             hdc,
             &mut wide,
@@ -1786,6 +2799,37 @@ fn draw_wrapped(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32) {
         );
         SelectObject(hdc, old);
     }
+}
+
+fn draw_centered(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32) {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    unsafe {
+        let old = SelectObject(hdc, font.into());
+        SetTextColor(hdc, COLORREF(color));
+        DrawTextW(
+            hdc,
+            &mut wide,
+            &mut r,
+            DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        SelectObject(hdc, old);
+    }
+}
+
+fn text_width(hdc: HDC, text: &str, font: HFONT) -> i32 {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut r = RECT::default();
+    unsafe {
+        let old = SelectObject(hdc, font.into());
+        DrawTextW(
+            hdc,
+            &mut wide,
+            &mut r,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT,
+        );
+        SelectObject(hdc, old);
+    }
+    r.right - r.left
 }
 
 /// Shows the folder picker; returns the chosen folder.
@@ -1813,6 +2857,46 @@ fn pick_folder(owner: HWND, current: &str) -> Result<Option<PathBuf>> {
     }
 }
 
+/// Shows the "Add application" menu under `anchor`; returns the chosen exe.
+fn pick_application(owner: HWND, anchor: HWND, entries: &[(String, String)]) -> Option<String> {
+    let menu = unsafe { CreatePopupMenu() }.ok()?;
+    unsafe {
+        if entries.is_empty() {
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING | MF_DISABLED | MF_GRAYED,
+                0,
+                w!("No other application has a window open"),
+            );
+        }
+        for (index, (label, _)) in entries.iter().enumerate() {
+            let _ = AppendMenuW(menu, MF_STRING, index + 1, &HSTRING::from(label.as_str()));
+            if index == 0 && label.ends_with("(the recorded window)") && entries.len() > 1 {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            }
+        }
+    }
+    let mut button = RECT::default();
+    let _ = unsafe { GetWindowRect(anchor, &mut button) };
+    let command = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD,
+            button.left,
+            button.bottom,
+            None,
+            owner,
+            None,
+        )
+    }
+    .0 as usize;
+    let _ = unsafe { DestroyMenu(menu) };
+    command
+        .checked_sub(1)
+        .and_then(|i| entries.get(i))
+        .map(|(_, exe)| exe.clone())
+}
+
 fn open_url(url: &str) {
     unsafe {
         ShellExecuteW(
@@ -1830,6 +2914,7 @@ enum Action {
     None,
     Close,
     Browse(HWND, String),
+    AddApp(HWND, Vec<(String, String)>),
     Message(String),
     Invalid(Page, String),
 }
@@ -1871,6 +2956,10 @@ unsafe extern "system" fn settings_proc(
                 let _ = DeleteDC(memory);
                 let _ = EndPaint(hwnd, &ps);
             }
+            return LRESULT(0);
+        }
+        WM_TIMER if wparam.0 == TIMER_ID => {
+            with_state(|s| s.on_timer());
             return LRESULT(0);
         }
         WM_DRAWITEM => {
@@ -1963,18 +3052,30 @@ unsafe extern "system" fn settings_proc(
                     Err(e) => Action::Invalid(e.page, e.message),
                 })
                 .unwrap_or(Action::None)
+            } else if id == ID_APPLY {
+                with_state(|s| match s.collect() {
+                    Ok(config) => {
+                        RESULT.with(|cell| *cell.borrow_mut() = Some(config.clone()));
+                        s.base = config;
+                        let _ = unsafe {
+                            PostMessageW(Some(s.owner), WM_APP_SETTINGS_APPLY, WPARAM(0), LPARAM(0))
+                        };
+                        let _ = unsafe { InvalidateRect(Some(s.hwnd), None, false) };
+                        Action::None
+                    }
+                    Err(e) => Action::Invalid(e.page, e.message),
+                })
+                .unwrap_or(Action::None)
             } else if id == IDCANCEL.0 {
                 Action::Close
             } else if id == ID_BROWSE {
                 with_state(|s| Action::Browse(s.c.output, util::window_text(s.c.output)))
                     .unwrap_or(Action::None)
-            } else if id == ID_RECORD && code == CBN_SELCHANGE {
-                with_state(|s| s.update_window_app_enabled());
+            } else if id == ID_REFRESH {
+                with_state(|s| s.refresh_apps());
                 Action::None
             } else if id == ID_ADD_APP {
-                with_state(|s| s.add_application())
-                    .flatten()
-                    .map(Action::Message)
+                with_state(|s| Action::AddApp(s.c.add_app, s.app_menu_entries()))
                     .unwrap_or(Action::None)
             } else if id == ID_REMOVE_APP {
                 with_state(|s| s.remove_application())
@@ -2002,15 +3103,29 @@ unsafe extern "system" fn settings_proc(
         }
         WM_NOTIFY => {
             let header = unsafe { &*(lparam.0 as *const NMHDR) };
-            if header.idFrom == ID_SOURCES as usize && header.code == LVN_ITEMCHANGED {
+            let from = header.idFrom as i32;
+            if header.code == NM_CUSTOMDRAW && (from == ID_SOURCES || from == ID_VIDEO_LIST) {
+                let draw = unsafe { &*(lparam.0 as *const NMLVCUSTOMDRAW) };
+                let result = with_state(|s| s.custom_draw(draw)).unwrap_or(CDRF_DODEFAULT);
+                return LRESULT(result);
+            }
+            if header.code == LVN_ITEMCHANGED {
                 let change = unsafe { &*(lparam.0 as *const NMLISTVIEW) };
                 if change.uChanged.0 & LVIF_STATE_FLAG != 0 {
                     let now_selected = change.uNewState & LVIS_SELECTED.0 != 0;
                     let was_selected = change.uOldState & LVIS_SELECTED.0 != 0;
-                    if now_selected && !was_selected {
-                        with_state(|s| s.select_row(Some(change.iItem as usize)));
+                    if now_selected && !was_selected && change.iItem >= 0 {
+                        let index = change.iItem as usize;
+                        if from == ID_SOURCES {
+                            with_state(|s| s.select_row(Some(index)));
+                        } else if from == ID_VIDEO_LIST {
+                            with_state(|s| s.select_video(index));
+                        }
                     }
                 }
+            }
+            if header.code == NM_CLICK && from == ID_VIDEO_LIST {
+                with_state(|s| s.keep_video_selection());
             }
             Action::None
         }
@@ -2024,6 +3139,7 @@ unsafe extern "system" fn settings_proc(
         }
         WM_CLOSE => Action::Close,
         WM_DESTROY => {
+            let _ = unsafe { KillTimer(Some(hwnd), TIMER_ID) };
             OPEN_HWND.with(|cell| cell.set(0));
             let state = STATE.with(|cell| cell.borrow_mut().take());
             if let Some(state) = state {
@@ -2060,6 +3176,14 @@ unsafe extern "system" fn settings_proc(
             }
             return LRESULT(0);
         }
+        Action::AddApp(anchor, entries) => {
+            if let Some(exe) = pick_application(hwnd, anchor, &entries)
+                && let Some(Some(problem)) = with_state(|s| s.add_application(exe))
+            {
+                util::warning_box(Some(hwnd), &problem);
+            }
+            return LRESULT(0);
+        }
         Action::Message(text) => {
             util::warning_box(Some(hwnd), &text);
             return LRESULT(0);
@@ -2075,3 +3199,34 @@ unsafe extern "system" fn settings_proc(
 
 /// LVIF_STATE as a raw flag (the uChanged field of NMLISTVIEW).
 const LVIF_STATE_FLAG: u32 = 0x8;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_letterboxes_and_pillarboxes() {
+        let area = rect(0, 0, 320, 180);
+        assert_eq!(fit(area, 1920, 1080), area);
+        let tall = fit(area, 1080, 1920);
+        assert_eq!(tall.bottom - tall.top, 180);
+        assert!(tall.right - tall.left < 110);
+        let wide = fit(area, 3440, 1440);
+        assert_eq!(wide.right - wide.left, 320);
+        assert!(wide.bottom - wide.top < 180);
+    }
+
+    #[test]
+    fn level_scale_is_logarithmic() {
+        assert_eq!(level_position(0.0), 0.0);
+        assert!((level_position(1.0) - 1.0).abs() < 1e-6);
+        // -20 dB sits two thirds of the way on a 60 dB scale.
+        assert!((level_position(0.1) - 2.0 / 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn exe_stem_keeps_case() {
+        assert_eq!(exe_stem("Discord.EXE"), "Discord");
+        assert_eq!(exe_stem("game"), "game");
+    }
+}

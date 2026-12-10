@@ -5,6 +5,9 @@ use std::collections::HashMap;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -16,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
     WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, PWSTR};
+use windows::core::{BOOL, HSTRING, PWSTR, w};
 
 #[derive(Clone, Debug)]
 pub struct ProcessInfo {
@@ -72,13 +75,59 @@ pub fn is_running(pid: u32) -> bool {
     list_processes().iter().any(|p| p.pid == pid)
 }
 
-/// Executable file name of a process, if it can be queried.
-pub fn exe_name(pid: u32) -> Option<String> {
+fn file_name(path: &str) -> String {
+    path.rsplit(['\\', '/']).next().unwrap_or(path).to_string()
+}
+
+/// The "File description" of an executable's version resource, which is
+/// usually the product name ("Google Chrome" for chrome.exe).
+pub fn file_description(path: &str) -> Option<String> {
+    let wide = HSTRING::from(path);
+    let size = unsafe { GetFileVersionInfoSizeW(&wide, None) };
+    if size == 0 {
+        return None;
+    }
+    let mut data = vec![0u8; size as usize];
+    unsafe { GetFileVersionInfoW(&wide, None, size, data.as_mut_ptr().cast()) }.ok()?;
+    let mut ptr = std::ptr::null_mut();
+    let mut len = 0u32;
+    let has_translation = unsafe {
+        VerQueryValueW(
+            data.as_ptr().cast(),
+            w!("\\VarFileInfo\\Translation"),
+            &mut ptr,
+            &mut len,
+        )
+    }
+    .as_bool()
+        && len >= 4
+        && !ptr.is_null();
+    let (language, codepage) = if has_translation {
+        let pair = ptr as *const u16;
+        unsafe { (pair.read_unaligned(), pair.add(1).read_unaligned()) }
+    } else {
+        (0x0409, 0x04b0)
+    };
+    let key = HSTRING::from(format!(
+        "\\StringFileInfo\\{language:04x}{codepage:04x}\\FileDescription"
+    ));
+    let found = unsafe { VerQueryValueW(data.as_ptr().cast(), &key, &mut ptr, &mut len) };
+    if !found.as_bool() || len == 0 || ptr.is_null() {
+        return None;
+    }
+    // `ptr` points into `data`, which outlives this slice.
+    let units = unsafe { std::slice::from_raw_parts(ptr as *const u16, len as usize) };
+    let text = String::from_utf16_lossy(units);
+    let text = text.trim_end_matches('\0').trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// Full path of a process executable, if it can be queried.
+pub fn image_path(pid: u32) -> Option<String> {
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let name = image_name(handle);
     let _ = unsafe { CloseHandle(handle) };
-    let path = name?;
-    path.rsplit(['\\', '/']).next().map(str::to_string)
+    name
 }
 
 fn image_name(handle: HANDLE) -> Option<String> {
@@ -100,6 +149,8 @@ fn image_name(handle: HANDLE) -> Option<String> {
 pub struct WindowInfo {
     pub hwnd: HWND,
     pub exe: String,
+    /// Full path of the executable.
+    pub path: String,
     pub title: String,
     pub area: i64,
 }
@@ -115,21 +166,23 @@ pub fn list_windows() -> Vec<WindowInfo> {
         );
     }
     let own = std::process::id();
-    let mut names: HashMap<u32, Option<String>> = HashMap::new();
+    let mut paths: HashMap<u32, Option<String>> = HashMap::new();
     let mut out = Vec::new();
     for (hwnd, pid) in found {
         if pid == own {
             continue;
         }
-        let Some(exe) = names.entry(pid).or_insert_with(|| exe_name(pid)).clone() else {
+        let Some(path) = paths.entry(pid).or_insert_with(|| image_path(pid)).clone() else {
             continue;
         };
+        let exe = file_name(&path);
         let mut rect = RECT::default();
         let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
         let area = i64::from(rect.right - rect.left) * i64::from(rect.bottom - rect.top);
         out.push(WindowInfo {
             hwnd,
             exe,
+            path,
             title: window_title(hwnd),
             area,
         });

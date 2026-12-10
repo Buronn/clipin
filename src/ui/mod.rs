@@ -61,6 +61,8 @@ const WM_APP_SHOW_SETTINGS: u32 = WM_APP + 4;
 const WM_APP_UPDATE: u32 = WM_APP + 5;
 /// Sent by the settings window to check for updates now.
 pub const WM_APP_CHECK_UPDATE: u32 = WM_APP + 6;
+/// Sent by the settings window: apply its result and keep it open.
+pub const WM_APP_SETTINGS_APPLY: u32 = WM_APP + 7;
 
 const HOTKEY_ID: i32 = 1;
 const STATUS_TIMER: usize = 1;
@@ -121,6 +123,16 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|cell| match cell.try_borrow_mut() {
         Ok(mut guard) => guard.as_mut().map(f),
         Err(_) => None,
+    })
+}
+
+/// The status of the running recording, for the settings window. None when
+/// the app state is busy (try again later); Some(None) when not recording.
+pub fn live_status() -> Option<Option<std::sync::Arc<engine::Status>>> {
+    with_app(|app| {
+        app.engine
+            .as_ref()
+            .map(|e| std::sync::Arc::clone(&e.status))
     })
 }
 
@@ -734,6 +746,20 @@ unsafe extern "system" fn main_proc(
             });
             if handled.is_none() {
                 log_warn!("settings result arrived while busy; ignored");
+            }
+            return LRESULT(0);
+        }
+        WM_APP_SETTINGS_APPLY => {
+            let handled = with_app(|app| {
+                if let Some(config) = settings::take_result() {
+                    app.apply_config(config);
+                }
+                // The settings window stays open: keep the hotkey free so
+                // its hotkey field can capture it.
+                app.unregister_hotkey();
+            });
+            if handled.is_none() {
+                repost();
             }
             return LRESULT(0);
         }

@@ -22,7 +22,7 @@ use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FO
 use windows::Win32::System::Com::{CLSCTX_ALL, CoTaskMemFree};
 use windows::core::HSTRING;
 
-use super::{CHANNELS, SAMPLE_RATE};
+use super::{CHANNELS, Meter, SAMPLE_RATE};
 use super::{app, devices};
 use crate::clock;
 use crate::mf::ComGuard;
@@ -54,6 +54,7 @@ pub enum SourceKind {
 pub struct SharedSource {
     pub name: String,
     pub in_mix: bool,
+    pub meter: Arc<Meter>,
     volume: AtomicU32,
     timeline: Mutex<Timeline>,
 }
@@ -63,6 +64,7 @@ impl SharedSource {
         Self {
             name,
             in_mix,
+            meter: Arc::new(Meter::default()),
             volume: AtomicU32::new(volume.to_bits()),
             timeline: Mutex::new(Timeline::default()),
         }
@@ -411,6 +413,7 @@ fn run_stream(
         unsafe { client.GetService() }.context("IAudioCaptureClient unavailable")?;
     unsafe { client.Start() }.context("IAudioClient::Start failed")?;
     log_info!("audio '{}' started", shared.name);
+    shared.meter.set_active(true);
 
     let channels = converter.as_ref().map(|c| c.channels).unwrap_or(CHANNELS);
     let mut converted = Vec::new();
@@ -489,6 +492,7 @@ fn run_stream(
     })();
 
     let _ = unsafe { client.Stop() };
+    shared.meter.set_active(false);
     result
 }
 

@@ -8,7 +8,8 @@ use std::thread::JoinHandle;
 use anyhow::{Context, Result, bail};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-use crate::audio::{self, AudioSettings};
+use crate::audio::capture::SourceKind;
+use crate::audio::{self, AudioSettings, Meter};
 use crate::buffer::ReplayBuffer;
 use crate::video::{self, VideoSettings};
 use crate::{log_error, log_info, mp4};
@@ -19,6 +20,8 @@ pub struct Status {
     error: Mutex<Option<String>>,
     video_info: Mutex<String>,
     audio_info: Mutex<String>,
+    target: Mutex<VideoTarget>,
+    meters: Mutex<Vec<(SourceKind, Arc<Meter>)>>,
     pub frames_captured: AtomicU64,
     pub frames_encoded: AtomicU64,
     pub frames_skipped: AtomicU64,
@@ -60,6 +63,36 @@ impl Status {
             .map(|a| a.clone())
             .unwrap_or_default()
     }
+    pub fn set_target(&self, target: VideoTarget) {
+        if let Ok(mut t) = self.target.lock() {
+            *t = target;
+        }
+    }
+    /// What the video pipeline is capturing right now.
+    pub fn target(&self) -> VideoTarget {
+        self.target.lock().map(|t| t.clone()).unwrap_or_default()
+    }
+    pub fn set_meters(&self, meters: Vec<(SourceKind, Arc<Meter>)>) {
+        if let Ok(mut m) = self.meters.lock() {
+            *m = meters;
+        }
+    }
+    /// Level meters of the audio sources being recorded.
+    pub fn meters(&self) -> Vec<(SourceKind, Arc<Meter>)> {
+        self.meters.lock().map(|m| m.clone()).unwrap_or_default()
+    }
+}
+
+/// The source of the current video session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VideoTarget {
+    /// GDI device name of the monitor the capture runs on.
+    pub monitor: String,
+    /// Executable whose window is captured; None records the whole monitor.
+    pub window_exe: Option<String>,
+    /// Application set for window capture whose window is missing (the
+    /// monitor is recorded meanwhile).
+    pub waiting_for: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

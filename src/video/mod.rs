@@ -22,7 +22,7 @@ use crate::capture::dxgi::DxgiCapture;
 use crate::capture::wgc::{WgcCapture, WgcOptions, WgcTarget};
 use crate::capture::{self, Acquired, Backend, CaptureSource};
 use crate::clock::{self, TICKS_PER_SECOND};
-use crate::engine::Status;
+use crate::engine::{Status, VideoTarget};
 use crate::mf::{ComGuard, MfGuard};
 use crate::process;
 use crate::{d3d, log_error, log_info, log_warn};
@@ -211,6 +211,11 @@ fn session(
         "{}x{} @ {} fps, {}",
         output_size.0, output_size.1, settings.fps, encoder.name
     ));
+    status.set_target(VideoTarget {
+        monitor: target.output_name.clone(),
+        window_exe: window.and(settings.window_app.clone()),
+        waiting_for: settings.window_app.clone().filter(|_| window.is_none()),
+    });
     status.clear_error();
 
     buffer.reset_video(VideoParams {
