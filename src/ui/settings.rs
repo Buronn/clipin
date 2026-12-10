@@ -39,18 +39,19 @@ use windows::Win32::UI::Controls::{
     CDIS_FOCUS, CDIS_SELECTED, DRAWITEMSTRUCT, HIMAGELIST, HKM_GETHOTKEY, HKM_SETHOTKEY,
     HOTKEY_CLASSW, HOTKEYF_ALT, HOTKEYF_CONTROL, HOTKEYF_SHIFT, ILC_COLOR32, ImageList_Create,
     ImageList_Destroy, ImageList_ReplaceIcon, LIST_VIEW_ITEM_STATE_FLAGS, LVCF_FMT, LVCF_TEXT,
-    LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW, LVIF_IMAGE, LVIF_TEXT, LVIR_ICON,
-    LVIS_FOCUSED, LVIS_SELECTED, LVIS_STATEIMAGEMASK, LVITEMW, LVM_DELETEALLITEMS,
+    LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW, LVIF_IMAGE, LVIF_TEXT, LVIR_BOUNDS,
+    LVIR_ICON, LVIS_FOCUSED, LVIS_SELECTED, LVIS_STATEIMAGEMASK, LVITEMW, LVM_DELETEALLITEMS,
     LVM_ENSUREVISIBLE, LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETNEXTITEM, LVM_GETSUBITEMRECT,
     LVM_INSERTCOLUMNW, LVM_INSERTITEMW, LVM_SETBKCOLOR, LVM_SETEXTENDEDLISTVIEWSTYLE,
     LVM_SETICONSPACING, LVM_SETIMAGELIST, LVM_SETITEMSTATE, LVM_SETITEMTEXTW, LVM_SETTEXTBKCOLOR,
     LVM_SETTEXTCOLOR, LVN_ITEMCHANGED, LVNI_SELECTED, LVS_AUTOARRANGE, LVS_EX_CHECKBOXES,
     LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_ICON, LVS_NOCOLUMNHEADER, LVS_REPORT,
     LVS_SHOWSELALWAYS, LVS_SINGLESEL, LVSIL_NORMAL, LVSIL_SMALL, NM_CLICK, NM_CUSTOMDRAW, NMHDR,
-    NMLISTVIEW, NMLVCUSTOMDRAW, ODS_FOCUS, SetWindowTheme, TBM_SETPOS, TBM_SETRANGEMAX,
-    TBM_SETRANGEMIN, TBS_HORZ, TBS_NOTICKS, TRACKBAR_CLASSW, UDM_SETPOS32, UDM_SETRANGE32,
-    UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_AUTOBUDDY, UDS_NOTHOUSANDS, UDS_SETBUDDYINT, UPDOWN_CLASSW,
-    WC_BUTTONW, WC_COMBOBOXW, WC_EDITW, WC_LISTVIEWW, WC_STATICW, WM_MOUSELEAVE,
+    NMLISTVIEW, NMLVCUSTOMDRAW, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
+    SetWindowTheme, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TBS_NOTICKS,
+    TRACKBAR_CLASSW, UDM_SETPOS32, UDM_SETRANGE32, UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_AUTOBUDDY,
+    UDS_NOTHOUSANDS, UDS_SETBUDDYINT, UPDOWN_CLASSW, WC_BUTTONW, WC_COMBOBOXW, WC_EDITW,
+    WC_LISTVIEWW, WC_STATICW, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -63,10 +64,10 @@ use windows::Win32::UI::Shell::{
     SHGFI_SMALLICON, SHGetFileInfoW, SIGDN_FILESYSPATH, SetWindowSubclass, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, BS_DEFPUSHBUTTON, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
-    CBN_SELCHANGE, CBS_DROPDOWNLIST, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, ES_AUTOHSCROLL, ES_NUMBER, GW_CHILD, GW_HWNDNEXT, GWL_STYLE,
-    GWLP_USERDATA, GetCaretPos, GetClassNameW, GetClientRect, GetCursorPos, GetParent,
+    AppendMenuW, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
+    CBS_DROPDOWNLIST, CreatePopupMenu, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DestroyWindow, DrawIconEx, ES_AUTOHSCROLL, ES_NUMBER, GW_CHILD, GW_HWNDNEXT,
+    GWL_STYLE, GWLP_USERDATA, GetCaretPos, GetClassNameW, GetClientRect, GetCursorPos, GetParent,
     GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, HICON, HMENU, ICON_BIG,
     ICON_SMALL, IDC_ARROW, IDC_HAND, IDCANCEL, IDOK, IsDialogMessageW, IsHungAppWindow, IsIconic,
     IsWindow, KillTimer, LoadCursorW, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
@@ -153,36 +154,73 @@ const CAPTURE_METHODS: &[(&str, &str)] = &[
     ("wgc", "Windows Graphics Capture"),
 ];
 
-// Colors (light theme, as in the Windows 11 settings app).
-const BACKGROUND: u32 = rgb(243, 243, 243);
+// Colors. These are the light-theme values; `tone` gives the dark ones.
+// The palette is the one of Simple Matrix, so both apps look alike.
+const BACKGROUND: u32 = rgb(241, 243, 246);
+/// Cards, the sidebar and the footer.
 const CARD: u32 = rgb(255, 255, 255);
-const CARD_BORDER: u32 = rgb(229, 229, 229);
-const NAV_SELECTED: u32 = rgb(233, 233, 233);
-const NAV_HOVER: u32 = rgb(237, 237, 237);
-const ACCENT: u32 = rgb(0, 103, 192);
-const TEXT: u32 = rgb(27, 27, 27);
-const TEXT_SECONDARY: u32 = rgb(96, 96, 96);
-const TOGGLE_OFF_BORDER: u32 = rgb(135, 135, 135);
-const TOGGLE_OFF_KNOB: u32 = rgb(93, 93, 93);
-const PREVIEW_BG: u32 = rgb(32, 32, 32);
-const PREVIEW_TEXT: u32 = rgb(220, 220, 220);
+const CARD_BORDER: u32 = rgb(222, 226, 233);
+/// Buttons and other raised parts on a card.
+const ROW: u32 = rgb(247, 248, 250);
+const NAV_SELECTED: u32 = rgb(227, 236, 253);
+const NAV_HOVER: u32 = rgb(236, 239, 243);
+const BUTTON_PRESSED: u32 = rgb(226, 230, 237);
+const BUTTON_HOVER_BORDER: u32 = rgb(196, 202, 212);
+const ACCENT: u32 = rgb(37, 99, 235);
+/// Text and icons on NAV_SELECTED.
+const ACCENT_TEXT: u32 = rgb(29, 78, 216);
+const TEXT: u32 = rgb(21, 24, 30);
+const TEXT_SECONDARY: u32 = rgb(89, 97, 112);
+const TOGGLE_OFF_BORDER: u32 = rgb(140, 148, 160);
+const TOGGLE_OFF_KNOB: u32 = rgb(100, 108, 122);
+const PREVIEW_BG: u32 = rgb(14, 16, 20);
+const PREVIEW_TEXT: u32 = rgb(220, 224, 230);
 const RECORDING: u32 = rgb(229, 57, 53);
-const IDLE_DOT: u32 = rgb(158, 158, 158);
-const WARNING: u32 = rgb(202, 140, 0);
-const METER_TRACK: u32 = rgb(225, 225, 225);
-const METER_LOW: u32 = rgb(16, 137, 62);
-const METER_HIGH: u32 = rgb(202, 140, 0);
-const METER_CLIP: u32 = rgb(209, 52, 56);
+const IDLE_DOT: u32 = rgb(150, 156, 166);
+const WARNING: u32 = rgb(146, 96, 0);
+const WARNING_BG: u32 = rgb(254, 243, 199);
+const DANGER: u32 = rgb(192, 38, 38);
+const DANGER_BG: u32 = rgb(254, 226, 226);
+const METER_TRACK: u32 = rgb(225, 229, 236);
+const METER_LOW: u32 = rgb(34, 165, 90);
+const METER_HIGH: u32 = rgb(234, 179, 8);
+const METER_CLIP: u32 = rgb(220, 38, 38);
+/// Text on the accent color. Not pure white: that value is CARD, which
+/// `tone` turns dark.
+const ON_ACCENT: u32 = rgb(255, 255, 254);
+
+/// Every light color that has its own dark counterpart (see `tone`).
+#[cfg(test)]
+const TONED: [u32; 20] = [
+    BACKGROUND,
+    CARD,
+    CARD_BORDER,
+    ROW,
+    NAV_SELECTED,
+    NAV_HOVER,
+    BUTTON_PRESSED,
+    BUTTON_HOVER_BORDER,
+    ACCENT,
+    ACCENT_TEXT,
+    TEXT,
+    TEXT_SECONDARY,
+    TOGGLE_OFF_BORDER,
+    TOGGLE_OFF_KNOB,
+    WARNING,
+    WARNING_BG,
+    DANGER,
+    DANGER_BG,
+    METER_TRACK,
+    METER_LOW,
+];
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
 
-/// Background of edit boxes and drop-down lists in dark mode.
-const DARK_INPUT: u32 = rgb(45, 45, 45);
-const DARK_INPUT_BORDER: u32 = rgb(110, 110, 110);
-/// Selected row of the audio list in dark mode.
-const DARK_ROW_SELECTED: u32 = rgb(70, 70, 70);
+/// Background of edit boxes in dark mode.
+const DARK_INPUT: u32 = rgb(30, 34, 42);
+const DARK_INPUT_BORDER: u32 = rgb(70, 78, 92);
 
 thread_local! {
     /// Whether the settings window is painted dark.
@@ -191,22 +229,32 @@ thread_local! {
 
 /// The color to paint for a light-theme color: itself in light mode, its
 /// dark counterpart in dark mode. Colors that look right on both (the
-/// preview, the recording dot, the meters) are returned unchanged.
+/// preview, the recording dot) are returned unchanged.
 fn tone(color: u32) -> u32 {
     if !DARK.with(Cell::get) {
         return color;
     }
     match color {
-        BACKGROUND => rgb(32, 32, 32),
-        CARD => rgb(43, 43, 43),
-        CARD_BORDER => rgb(56, 56, 56),
-        NAV_SELECTED => rgb(50, 50, 50),
-        NAV_HOVER => rgb(45, 45, 45),
-        ACCENT => rgb(76, 194, 255),
-        TEXT => rgb(255, 255, 255),
-        TEXT_SECONDARY => rgb(190, 190, 190),
-        TOGGLE_OFF_BORDER | TOGGLE_OFF_KNOB => rgb(200, 200, 200),
-        METER_TRACK => rgb(72, 72, 72),
+        BACKGROUND => rgb(15, 17, 21),
+        CARD => rgb(23, 26, 32),
+        CARD_BORDER => rgb(46, 52, 63),
+        ROW => rgb(30, 34, 42),
+        NAV_SELECTED => rgb(30, 45, 74),
+        NAV_HOVER => rgb(40, 45, 55),
+        BUTTON_PRESSED => rgb(48, 54, 66),
+        BUTTON_HOVER_BORDER => rgb(70, 78, 92),
+        ACCENT => rgb(59, 130, 246),
+        ACCENT_TEXT => rgb(138, 184, 255),
+        TEXT => rgb(233, 236, 241),
+        TEXT_SECONDARY => rgb(155, 163, 176),
+        TOGGLE_OFF_BORDER => rgb(110, 118, 132),
+        TOGGLE_OFF_KNOB => rgb(200, 205, 214),
+        WARNING => rgb(240, 190, 70),
+        WARNING_BG => rgb(58, 46, 16),
+        DANGER => rgb(248, 113, 113),
+        DANGER_BG => rgb(60, 24, 26),
+        METER_TRACK => rgb(14, 16, 20),
+        METER_LOW => rgb(34, 197, 94),
         other => other,
     }
 }
@@ -214,10 +262,10 @@ fn tone(color: u32) -> u32 {
 /// Color of the glyph icons in the lists.
 fn glyph_color(dim: bool) -> (u8, u8, u8) {
     match (DARK.with(Cell::get), dim) {
-        (false, false) => (60, 60, 60),
-        (false, true) => (150, 150, 150),
-        (true, false) => (215, 215, 215),
-        (true, true) => (120, 120, 120),
+        (false, false) => (60, 66, 78),
+        (false, true) => (150, 156, 166),
+        (true, false) => (215, 220, 228),
+        (true, true) => (120, 128, 140),
     }
 }
 
@@ -230,7 +278,9 @@ const CONTENT_W: i32 = CLIENT_W - CONTENT_X - 28;
 const CONTENT_TOP: i32 = 76;
 const FOOTER_H: i32 = 64;
 const FOOTER_BUTTON_W: i32 = 100;
-const NAV_TOP: i32 = 92;
+const NAV_TOP: i32 = 110;
+/// Logo in the sidebar.
+const LOGO: i32 = 28;
 const NAV_H: i32 = 40;
 const CARD_PAD: i32 = 18;
 const CARD_GAP: i32 = 4;
@@ -282,6 +332,8 @@ struct Fonts {
     title: HFONT,
     heading: HFONT,
     brand: HFONT,
+    /// Semibold small text (the state pill).
+    pill: HFONT,
     icon: HFONT,
 }
 
@@ -311,9 +363,10 @@ impl Fonts {
             body: make(14, normal, w!("Segoe UI")),
             small: make(12, normal, w!("Segoe UI")),
             section: make(14, semibold, w!("Segoe UI")),
-            title: make(28, semibold, w!("Segoe UI")),
-            heading: make(18, semibold, w!("Segoe UI")),
-            brand: make(20, semibold, w!("Segoe UI")),
+            title: make(22, semibold, w!("Segoe UI")),
+            heading: make(17, semibold, w!("Segoe UI")),
+            brand: make(17, semibold, w!("Segoe UI")),
+            pill: make(12, semibold, w!("Segoe UI")),
             icon: make(16, normal, w!("Segoe MDL2 Assets")),
         }
     }
@@ -335,6 +388,7 @@ impl Fonts {
             self.title,
             self.heading,
             self.brand,
+            self.pill,
             self.icon,
         ] {
             let _ = unsafe { DeleteObject(font.into()) };
@@ -471,7 +525,8 @@ struct Settings {
     owner: HWND,
     dpi: u32,
     fonts: Fonts,
-    icons: [HICON; 2],
+    /// Window icons (small, big) and the logo of the sidebar.
+    icons: [HICON; 3],
     card_brush: HBRUSH,
     /// Background of edit boxes and drop-down lists (dark mode only).
     input_brush: HBRUSH,
@@ -893,7 +948,23 @@ impl Builder<'_> {
     }
 
     fn button(&mut self, text: &str, x: i32, y: i32, w: i32, id: i32) -> Result<HWND> {
-        self.make(WC_BUTTONW, text, WS_TABSTOP.0, x, y, w, FIELD_H + 2, id)
+        self.push_button(text, x, y, w, FIELD_H + 2, id)
+    }
+
+    /// A push button painted by the window (rounded, with a hover state).
+    fn push_button(&mut self, text: &str, x: i32, y: i32, w: i32, h: i32, id: i32) -> Result<HWND> {
+        let button = self.make(
+            WC_BUTTONW,
+            text,
+            BS_OWNERDRAW as u32 | WS_TABSTOP.0,
+            x,
+            y,
+            w,
+            h,
+            id,
+        )?;
+        let _ = unsafe { SetWindowSubclass(button, Some(button_proc), 2, 0) };
+        Ok(button)
     }
 
     /// An on/off switch (owner-drawn button; state in GWLP_USERDATA).
@@ -949,6 +1020,7 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
             IconState::Recording,
         ),
         icon::create(unsafe { GetSystemMetrics(SM_CXICON) }, IconState::Recording),
+        icon::create(scale(LOGO, dpi), IconState::Recording),
     ];
     send(hwnd, WM_SETICON, ICON_SMALL as usize, icons[0].0 as isize);
     send(hwnd, WM_SETICON, ICON_BIG as usize, icons[1].0 as isize);
@@ -1237,30 +1309,17 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
     let footer_x = |slot_from_right: i32| {
         CLIENT_W - 28 - FOOTER_BUTTON_W - slot_from_right * (FOOTER_BUTTON_W + 8)
     };
-    let save = b.make(
-        WC_BUTTONW,
-        "Save",
-        BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0,
-        footer_x(2),
-        footer_y,
-        FOOTER_BUTTON_W,
-        32,
-        IDOK.0,
-    )?;
-    let cancel = b.make(
-        WC_BUTTONW,
+    let save = b.push_button("Save", footer_x(2), footer_y, FOOTER_BUTTON_W, 32, IDOK.0)?;
+    let cancel = b.push_button(
         "Cancel",
-        WS_TABSTOP.0,
         footer_x(1),
         footer_y,
         FOOTER_BUTTON_W,
         32,
         IDCANCEL.0,
     )?;
-    let apply = b.make(
-        WC_BUTTONW,
+    let apply = b.push_button(
         "Apply",
-        WS_TABSTOP.0,
         footer_x(0),
         footer_y,
         FOOTER_BUTTON_W,
@@ -1693,6 +1752,38 @@ unsafe extern "system" fn hotkey_proc(
     LRESULT(0)
 }
 
+/// Push buttons: GWLP_USERDATA is 1 while the mouse is over the button, so
+/// it can be painted with its hover colors.
+unsafe extern "system" fn button_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    let hover = |on: bool| unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, isize::from(on));
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    };
+    match msg {
+        WM_MOUSEMOVE if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } == 0 => {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            if unsafe { TrackMouseEvent(&mut track) }.is_ok() {
+                hover(true);
+            }
+        }
+        WM_MOUSELEAVE => hover(false),
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
 fn to_hotkeyf(modifiers: u32) -> usize {
     let mut flags = 0;
     if modifiers & hotkey::MOD_ALT != 0 {
@@ -2022,19 +2113,33 @@ impl Settings {
     // Live state ----------------------------------------------------------
 
     fn on_timer(&mut self) {
+        let slow = self.ticks.is_multiple_of(SLOW_TICKS);
+        self.ticks = self.ticks.wrapping_add(1);
         if self.page != Page::Capture {
+            // Only the state pill of the sidebar is live on the other pages.
+            if slow {
+                let before = self.state_pill();
+                self.read_status();
+                if self.state_pill() != before {
+                    let area = self.scaled(Self::state_pill_area());
+                    let _ = unsafe { InvalidateRect(Some(self.hwnd), Some(&area), false) };
+                }
+            }
             return;
         }
-        if self.ticks.is_multiple_of(SLOW_TICKS) {
+        if slow {
+            let before = self.state_pill();
             self.refresh_live();
+            if self.state_pill() != before {
+                let area = self.scaled(Self::state_pill_area());
+                let _ = unsafe { InvalidateRect(Some(self.hwnd), Some(&area), false) };
+            }
         }
-        self.ticks = self.ticks.wrapping_add(1);
         self.update_meters();
     }
 
-    /// Reads the recording state, finds the window to preview and repaints
-    /// the preview card.
-    fn refresh_live(&mut self) {
+    /// Reads the recording state from the engine.
+    fn read_status(&mut self) {
         // None: the app state is busy; keep what we have.
         if let Some(status) = super::live_status() {
             self.status = status;
@@ -2052,6 +2157,12 @@ impl Settings {
                 ..Live::default()
             },
         };
+    }
+
+    /// Reads the recording state, finds the window to preview and repaints
+    /// the preview card.
+    fn refresh_live(&mut self) {
+        self.read_status();
         self.meters = self.status.as_ref().map(|s| s.meters()).unwrap_or_default();
 
         let recorded = if self.live.recording && !self.live.target.monitor.is_empty() {
@@ -2514,55 +2625,80 @@ impl Settings {
         let d = |v: i32| scale(v, self.dpi);
         fill(hdc, client, BACKGROUND);
 
-        // Sidebar: brand and navigation.
-        unsafe { SetBkMode(hdc, TRANSPARENT) };
-        draw_text(
+        // Sidebar and footer are panels, like the bars of Simple Matrix.
+        fill(
             hdc,
-            self.scaled(rect(24, 26, SIDEBAR_W - 40, 28)),
-            "Clipin",
-            self.fonts.brand,
-            TEXT,
-            false,
+            RECT {
+                right: d(SIDEBAR_W),
+                ..client
+            },
+            CARD,
         );
+        fill(
+            hdc,
+            RECT {
+                left: d(SIDEBAR_W),
+                top: d(CLIENT_H - FOOTER_H),
+                ..client
+            },
+            CARD,
+        );
+
+        // Brand: logo, name and version.
+        unsafe {
+            SetBkMode(hdc, TRANSPARENT);
+            let _ = DrawIconEx(
+                hdc,
+                d(20),
+                d(24),
+                self.icons[2],
+                d(LOGO),
+                d(LOGO),
+                0,
+                None,
+                DI_NORMAL,
+            );
+        }
+        let name = self.scaled(rect(20 + LOGO + 10, 24, SIDEBAR_W - LOGO - 40, LOGO));
+        draw_text(hdc, name, "Clipin", self.fonts.brand, TEXT, false);
+        let version = RECT {
+            left: name.left + text_width(hdc, "Clipin", self.fonts.brand) + d(6),
+            top: name.top + d(2),
+            ..name
+        };
         draw_text(
             hdc,
-            self.scaled(rect(24, 54, SIDEBAR_W - 40, 18)),
-            "Instant replay",
+            version,
+            &format!("v{}", update::CURRENT_VERSION),
             self.fonts.small,
             TEXT_SECONDARY,
             false,
         );
+        self.draw_state_pill(hdc);
+
         for (i, (page, label, glyph)) in PAGES.iter().enumerate() {
             let r = self.scaled(self.nav_rect(i));
             let selected = *page == self.page;
             if selected || self.hover == Some(i) {
                 let color = if selected { NAV_SELECTED } else { NAV_HOVER };
-                round_rect(hdc, r, d(6), color, None);
+                round_rect(hdc, r, d(8), color, None);
             }
-            if selected {
-                let bar = RECT {
-                    left: r.left,
-                    top: r.top + d(12),
-                    right: r.left + d(3),
-                    bottom: r.bottom - d(12),
-                };
-                round_rect(hdc, bar, d(3), ACCENT, None);
-            }
+            let color = if selected { ACCENT_TEXT } else { TEXT };
             let icon = RECT {
                 left: r.left + d(14),
                 ..r
             };
-            draw_text(hdc, icon, glyph, self.fonts.icon, TEXT, false);
+            draw_text(hdc, icon, glyph, self.fonts.icon, color, false);
             let text = RECT {
                 left: r.left + d(44),
                 ..r
             };
-            draw_text(hdc, text, label, self.fonts.body, TEXT, false);
+            draw_text(hdc, text, label, self.fonts.body, color, false);
         }
 
         // Page cards and texts.
         for card in self.cards.iter().filter(|c| c.page == self.page) {
-            round_rect(hdc, self.scaled(card.rect), d(8), CARD, Some(CARD_BORDER));
+            round_rect(hdc, self.scaled(card.rect), d(10), CARD, Some(CARD_BORDER));
         }
         for t in self.texts.iter().filter(|t| t.page == self.page) {
             let r = self.scaled(t.rect);
@@ -2578,16 +2714,6 @@ impl Settings {
 
         // Footer.
         let footer_top = d(CLIENT_H - FOOTER_H);
-        fill(
-            hdc,
-            RECT {
-                left: d(SIDEBAR_W),
-                top: footer_top,
-                right: client.right,
-                bottom: footer_top + 1,
-            },
-            CARD_BORDER,
-        );
         draw_text(
             hdc,
             RECT {
@@ -2601,6 +2727,52 @@ impl Settings {
             TEXT_SECONDARY,
             false,
         );
+    }
+
+    /// Text, text color and background of the recording-state pill.
+    fn state_pill(&self) -> Option<(&'static str, u32, u32)> {
+        let live = &self.live;
+        if !live.known {
+            None
+        } else if !live.recording {
+            Some(("Not recording", TEXT_SECONDARY, ROW))
+        } else if live.error.is_some() {
+            Some(("Recording, with a problem", WARNING, WARNING_BG))
+        } else {
+            Some(("Recording", DANGER, DANGER_BG))
+        }
+    }
+
+    /// The area of the state pill (96-DPI pixels), wide enough for any text.
+    fn state_pill_area() -> RECT {
+        rect(16, 64, SIDEBAR_W - 32, 26)
+    }
+
+    fn draw_state_pill(&self, hdc: HDC) {
+        let Some((text, color, background)) = self.state_pill() else {
+            return;
+        };
+        let d = |v: i32| scale(v, self.dpi);
+        let area = self.scaled(Self::state_pill_area());
+        let width = (d(30) + text_width(hdc, text, self.fonts.pill)).min(area.right - area.left);
+        let pill = RECT {
+            right: area.left + width,
+            ..area
+        };
+        round_rect(hdc, pill, pill.bottom - pill.top, background, None);
+        let cy = (pill.top + pill.bottom) / 2;
+        let dot = RECT {
+            left: pill.left + d(11),
+            top: cy - d(4),
+            right: pill.left + d(19),
+            bottom: cy + d(4),
+        };
+        ellipse(hdc, dot, color);
+        let label = RECT {
+            left: dot.right + d(6),
+            ..pill
+        };
+        draw_text(hdc, label, text, self.fonts.pill, color, false);
     }
 
     /// The preview and the recording state, on the first card.
@@ -2795,6 +2967,69 @@ impl Settings {
         }
     }
 
+    /// A rounded push button; Save is the primary one, in the accent color.
+    fn draw_button(&self, item: &DRAWITEMSTRUCT) {
+        let hdc = item.hDC;
+        let d = |v: i32| scale(v, self.dpi);
+        let r = item.rcItem;
+        fill(hdc, r, self.color_behind(item.hwndItem));
+
+        let state = item.itemState.0;
+        let pressed = state & ODS_SELECTED.0 != 0;
+        let disabled = state & ODS_DISABLED.0 != 0;
+        let focus = state & ODS_FOCUS.0 != 0 && state & ODS_NOFOCUSRECT.0 == 0;
+        let hover = unsafe { GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) } != 0;
+        let primary = item.CtlID as i32 == IDOK.0;
+        let (background, border, text) = if disabled {
+            (ROW, CARD_BORDER, TEXT_SECONDARY)
+        } else if primary {
+            let fill = if pressed { ACCENT_TEXT } else { ACCENT };
+            (fill, fill, ON_ACCENT)
+        } else if pressed {
+            (BUTTON_PRESSED, ACCENT, TEXT)
+        } else if hover {
+            (NAV_HOVER, BUTTON_HOVER_BORDER, TEXT)
+        } else {
+            (ROW, CARD_BORDER, TEXT)
+        };
+        let border = if focus && !primary { ACCENT } else { border };
+        round_rect(hdc, r, d(8), background, Some(border));
+        if focus && primary {
+            let inner = RECT {
+                left: r.left + d(2),
+                top: r.top + d(2),
+                right: r.right - d(2),
+                bottom: r.bottom - d(2),
+            };
+            round_rect(hdc, inner, d(6), background, Some(ON_ACCENT));
+        }
+
+        let label = util::window_text(item.hwndItem);
+        unsafe { SetBkMode(hdc, TRANSPARENT) };
+        draw_label(hdc, r, &label, self.fonts.body, text);
+    }
+
+    /// The color under a control: its card, the footer panel or the page.
+    fn color_behind(&self, control: HWND) -> u32 {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(control, &mut r);
+        }
+        let mut center = POINT {
+            x: (r.left + r.right) / 2,
+            y: (r.top + r.bottom) / 2,
+        };
+        let _ = unsafe { ScreenToClient(self.hwnd, &mut center) };
+        if center.y >= scale(CLIENT_H - FOOTER_H, self.dpi) {
+            return CARD;
+        }
+        let on_card = self.cards.iter().filter(|c| c.page == self.page).any(|c| {
+            let r = self.scaled(c.rect);
+            (r.left..r.right).contains(&center.x) && (r.top..r.bottom).contains(&center.y)
+        });
+        if on_card { CARD } else { BACKGROUND }
+    }
+
     /// NM_CUSTOMDRAW of the two lists: the recording badge on the video
     /// tile being captured and the level meters of the audio sources.
     fn custom_draw(&self, draw: &mut NMLVCUSTOMDRAW) -> isize {
@@ -2803,7 +3038,10 @@ impl Settings {
         if list == self.c.video_list {
             return match stage {
                 CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
-                CDDS_ITEMPREPAINT => CDRF_NOTIFYPOSTPAINT,
+                CDDS_ITEMPREPAINT => {
+                    self.list_selection(list, draw);
+                    CDRF_NOTIFYPOSTPAINT | CDRF_NEWFONT
+                }
                 CDDS_ITEMPOSTPAINT => {
                     if self.recorded_item == Some(draw.nmcd.dwItemSpec) {
                         self.draw_badge(draw.nmcd.hdc, draw.nmcd.dwItemSpec);
@@ -2817,11 +3055,11 @@ impl Settings {
             return match stage {
                 CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
                 CDDS_ITEMPREPAINT => {
-                    self.dark_selection(draw);
+                    self.list_selection(list, draw);
                     CDRF_NOTIFYSUBITEMDRAW | CDRF_NEWFONT
                 }
                 s if s == CDDS_ITEMPREPAINT | CDDS_SUBITEM => {
-                    self.dark_selection(draw);
+                    self.list_selection(list, draw);
                     if draw.iSubItem == 1 {
                         CDRF_NOTIFYPOSTPAINT | CDRF_NEWFONT
                     } else {
@@ -2840,15 +3078,12 @@ impl Settings {
         CDRF_DODEFAULT
     }
 
-    /// In dark mode the list paints the selection of an unfocused list with
-    /// a light system color, unreadable under white text: paint selected
-    /// rows with the theme's selection color instead.
-    fn dark_selection(&self, draw: &mut NMLVCUSTOMDRAW) {
-        if !DARK.with(Cell::get) {
-            return;
-        }
+    /// Paints the selected item of a list in the soft accent color, focused
+    /// or not. (By default an unfocused list uses a system color: white in
+    /// the gallery, unreadable under the white text of the dark theme.)
+    fn list_selection(&self, list: HWND, draw: &mut NMLVCUSTOMDRAW) {
         let state = send(
-            self.c.sources,
+            list,
             LVM_GETITEMSTATE,
             draw.nmcd.dwItemSpec,
             LVIS_SELECTED.0 as isize,
@@ -2856,11 +3091,23 @@ impl Settings {
         let selected = state as u32 & LVIS_SELECTED.0 != 0;
         draw.nmcd.uItemState &= !(CDIS_SELECTED | CDIS_FOCUS);
         draw.clrText = COLORREF(tone(TEXT));
-        draw.clrTextBk = COLORREF(if selected {
-            DARK_ROW_SELECTED
-        } else {
-            tone(CARD)
-        });
+        draw.clrTextBk = COLORREF(tone(if selected { NAV_SELECTED } else { CARD }));
+        if selected && list == self.c.video_list && draw.nmcd.dwDrawStage.0 == CDDS_ITEMPREPAINT {
+            // The whole tile, behind the icon and the label.
+            let mut tile = RECT {
+                left: LVIR_BOUNDS as i32,
+                ..Default::default()
+            };
+            if send(
+                list,
+                LVM_GETITEMRECT,
+                draw.nmcd.dwItemSpec,
+                &mut tile as *mut _ as isize,
+            ) != 0
+            {
+                round_rect(draw.nmcd.hdc, tile, scale(6, self.dpi), NAV_SELECTED, None);
+            }
+        }
     }
 
     /// A red dot on the icon of the tile being recorded.
@@ -3041,6 +3288,24 @@ fn draw_text(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32, right: 
             &mut wide,
             &mut r,
             align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        SelectObject(hdc, old);
+    }
+}
+
+/// One line, centered both ways (button labels).
+fn draw_label(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32) {
+    let Some(mut wide) = text_units(text) else {
+        return;
+    };
+    unsafe {
+        let old = SelectObject(hdc, font.into());
+        SetTextColor(hdc, COLORREF(tone(color)));
+        DrawTextW(
+            hdc,
+            &mut wide,
+            &mut r,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
         SelectObject(hdc, old);
     }
@@ -3230,7 +3495,15 @@ unsafe extern "system" fn settings_proc(
         }
         WM_DRAWITEM => {
             let item = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
-            if with_state(|s| s.draw_toggle(item)).is_some() {
+            let toggle = item.CtlID as i32 >= ID_TOGGLE_BASE;
+            let drawn = with_state(|s| {
+                if toggle {
+                    s.draw_toggle(item)
+                } else {
+                    s.draw_button(item)
+                }
+            });
+            if drawn.is_some() {
                 return LRESULT(1);
             }
             Action::None
@@ -3541,5 +3814,21 @@ mod draw_tests {
         assert_eq!(text_width(hdc, "", fonts.small), 0);
         let _ = unsafe { DeleteDC(hdc) };
         fonts.delete();
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+
+    /// `tone` matches on the light values, so two equal ones would make the
+    /// second one take the dark color of the first.
+    #[test]
+    fn light_colors_are_distinct() {
+        for (i, a) in TONED.iter().enumerate() {
+            for b in &TONED[i + 1..] {
+                assert_ne!(a, b, "two palette colors share the value {a:06x}");
+            }
+        }
     }
 }
