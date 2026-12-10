@@ -28,6 +28,8 @@ pub struct Config {
     /// Folder where clips are written.
     pub output_dir: PathBuf,
     pub start_with_windows: bool,
+    /// Look for a new release on GitHub once a day.
+    pub check_updates: bool,
     pub video: VideoConfig,
     pub audio: AudioConfig,
 }
@@ -117,6 +119,7 @@ impl Default for Config {
             hotkey: DEFAULT_HOTKEY.into(),
             output_dir: default_output_dir(),
             start_with_windows: false,
+            check_updates: true,
             video: VideoConfig::default(),
             audio: AudioConfig::default(),
         }

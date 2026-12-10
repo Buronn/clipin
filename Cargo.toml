@@ -1,6 +1,6 @@
 [package]
 name = "clipin"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Lightweight native instant replay recorder for Windows"
 license = "MIT"
@@ -14,6 +14,7 @@ ctrlc = "3.5"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 windows-core = "0.101"
+serde_json = "1"
 
 [dependencies.windows]
 version = "0.101"
@@ -38,6 +39,7 @@ features = [
     "Win32_Networking_WinHttp",
     "Win32_System_Com",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",

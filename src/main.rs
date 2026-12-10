@@ -19,6 +19,7 @@ mod probe;
 mod process;
 mod stats;
 mod ui;
+mod update;
 mod video;
 
 use std::path::PathBuf;
@@ -50,6 +51,8 @@ Commands:
   --test-clip [seconds]  Record for the given time (default 10), save a clip and exit
   --probe <file.mp4>     Decode a clip with Media Foundation and print its streams
   --list-devices         List monitors and microphones
+  --list-windows         List windows that can be recorded and their executables
+  --check-update         Look for a newer release on GitHub
   -h, --help             Show this help";
 
 fn main() -> ExitCode {
@@ -81,6 +84,15 @@ fn main() -> ExitCode {
             None => Err(anyhow::anyhow!("--probe needs a file")),
         },
         Some("--list-devices") => list_devices(),
+        Some("--list-windows") => {
+            list_windows();
+            Ok(())
+        }
+        Some("--check-update") => check_update(),
+        Some(update::AFTER_UPDATE_FLAG) => {
+            update::finish(args.get(1).and_then(|pid| pid.parse().ok()));
+            run_tray()
+        }
         Some(other) => {
             eprintln!("unknown argument '{other}'\n\n{USAGE}");
             return ExitCode::from(2);
@@ -107,6 +119,7 @@ fn run_tray() -> Result<()> {
         return Ok(());
     }
 
+    update::cleanup();
     let _com = ComGuard::sta()?;
     let path = Config::path();
     let config = match Config::load_or_create(&path) {
@@ -127,6 +140,24 @@ fn run_tray() -> Result<()> {
         path.display()
     );
     ui::run(config, path)
+}
+
+fn check_update() -> Result<()> {
+    println!("Current version: {}", update::CURRENT_VERSION);
+    match update::check()? {
+        Some(release) => println!(
+            "New version {} available: {}",
+            release.version, release.page
+        ),
+        None => println!("Up to date."),
+    }
+    Ok(())
+}
+
+fn list_windows() {
+    for w in process::list_windows() {
+        println!("  {:<28} {}", w.exe, w.title);
+    }
 }
 
 fn list_devices() -> Result<()> {

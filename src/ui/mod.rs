@@ -14,6 +14,7 @@ mod util;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -43,6 +44,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 use crate::config::Config;
 use crate::engine::{self, Engine, SavedClip};
 use crate::hotkey::Hotkey;
+use crate::update::{self, Release};
 use crate::{autostart, log_error, log_info, log_warn};
 use icon::IconState;
 use tray::Tray;
@@ -55,15 +57,39 @@ const WM_APP_CLIP_SAVED: u32 = WM_APP + 2;
 pub const WM_APP_SETTINGS_DONE: u32 = WM_APP + 3;
 /// Sent by a second instance to bring up the settings window.
 const WM_APP_SHOW_SETTINGS: u32 = WM_APP + 4;
+/// A background update check or install finished.
+const WM_APP_UPDATE: u32 = WM_APP + 5;
+/// Sent by the settings window to check for updates now.
+pub const WM_APP_CHECK_UPDATE: u32 = WM_APP + 6;
 
 const HOTKEY_ID: i32 = 1;
 const STATUS_TIMER: usize = 1;
 const STATUS_INTERVAL_MS: u32 = 2000;
+const UPDATE_TIMER: usize = 2;
+const UPDATE_TIMER_MS: u32 = 60 * 60 * 1000;
+/// Automatic checks run at most this often.
+const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 const CMD_SAVE: u32 = 1;
 const CMD_OPEN_FOLDER: u32 = 2;
 const CMD_SETTINGS: u32 = 3;
 const CMD_EXIT: u32 = 4;
+const CMD_CHECK_UPDATE: u32 = 5;
+const CMD_INSTALL_UPDATE: u32 = 6;
+
+enum UpdateEvent {
+    Checked {
+        manual: bool,
+        result: Result<Option<Release>, String>,
+    },
+    Installed(Result<(), String>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BalloonAction {
+    RevealClip,
+    InstallUpdate,
+}
 
 struct App {
     hwnd: HWND,
@@ -78,6 +104,11 @@ struct App {
     saved_rx: Receiver<Result<SavedClip, String>>,
     reported_error: Option<String>,
     taskbar_created: u32,
+    update_busy: bool,
+    available_update: Option<Release>,
+    update_tx: Sender<UpdateEvent>,
+    update_rx: Receiver<UpdateEvent>,
+    balloon: BalloonAction,
 }
 
 thread_local! {
@@ -159,6 +190,7 @@ pub fn run(config: Config, config_path: PathBuf) -> Result<()> {
     }
 
     let (saved_tx, saved_rx) = channel();
+    let (update_tx, update_rx) = channel();
     let mut app = App {
         hwnd,
         config: config.clone(),
@@ -172,6 +204,11 @@ pub fn run(config: Config, config_path: PathBuf) -> Result<()> {
         saved_rx,
         reported_error: None,
         taskbar_created,
+        update_busy: false,
+        available_update: None,
+        update_tx,
+        update_rx,
+        balloon: BalloonAction::RevealClip,
     };
     app.start_engine();
     app.register_hotkey(true);
@@ -182,6 +219,8 @@ pub fn run(config: Config, config_path: PathBuf) -> Result<()> {
     APP.with(|cell| *cell.borrow_mut() = Some(app));
 
     unsafe { SetTimer(Some(hwnd), STATUS_TIMER, STATUS_INTERVAL_MS, None) };
+    unsafe { SetTimer(Some(hwnd), UPDATE_TIMER, UPDATE_TIMER_MS, None) };
+    with_app(|app| app.auto_check_update());
 
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
@@ -199,6 +238,7 @@ pub fn run(config: Config, config_path: PathBuf) -> Result<()> {
     if let Some(mut app) = app {
         unsafe {
             let _ = KillTimer(Some(hwnd), STATUS_TIMER);
+            let _ = KillTimer(Some(hwnd), UPDATE_TIMER);
         }
         app.unregister_hotkey();
         if let Some(engine) = app.engine.take() {
@@ -296,6 +336,7 @@ impl App {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
+                    self.balloon = BalloonAction::RevealClip;
                     self.tray.notify(
                         "Clip saved",
                         &format!(
@@ -398,12 +439,129 @@ impl App {
         self.refresh_tray();
     }
 
+    /// Checks for updates if enabled and the last check is a day old.
+    fn auto_check_update(&mut self) {
+        if !self.config.check_updates || self.available_update.is_some() {
+            return;
+        }
+        let stamp = update::stamp_path();
+        let recent = std::fs::metadata(&stamp)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age < UPDATE_CHECK_EVERY);
+        if !recent {
+            self.check_update(false);
+        }
+    }
+
+    fn check_update(&mut self, manual: bool) {
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        let tx = self.update_tx.clone();
+        let hwnd = self.hwnd.0 as isize;
+        let spawned = std::thread::Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                let result = update::check().map_err(|e| format!("{e:#}"));
+                if result.is_ok()
+                    && let Some(dir) = update::stamp_path().parent()
+                {
+                    let _ = std::fs::create_dir_all(dir);
+                    let _ = std::fs::write(update::stamp_path(), update::CURRENT_VERSION);
+                }
+                let _ = tx.send(UpdateEvent::Checked { manual, result });
+                post(hwnd, WM_APP_UPDATE);
+            });
+        if let Err(e) = spawned {
+            self.update_busy = false;
+            log_error!("cannot start the update check: {e}");
+        }
+    }
+
+    fn install_update(&mut self) {
+        let Some(release) = self.available_update.clone() else {
+            return;
+        };
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        self.tray.notify(
+            "Updating Clipin",
+            &format!("Downloading version {}...", release.version),
+            false,
+        );
+        let tx = self.update_tx.clone();
+        let hwnd = self.hwnd.0 as isize;
+        let spawned = std::thread::Builder::new()
+            .name("update-install".into())
+            .spawn(move || {
+                let result = update::install(&release).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(UpdateEvent::Installed(result));
+                post(hwnd, WM_APP_UPDATE);
+            });
+        if let Err(e) = spawned {
+            self.update_busy = false;
+            log_error!("cannot start the update: {e}");
+        }
+    }
+
+    /// Returns true when the application must exit (update installed).
+    fn on_update_event(&mut self) -> bool {
+        let mut exit = false;
+        while let Ok(event) = self.update_rx.try_recv() {
+            self.update_busy = false;
+            match event {
+                UpdateEvent::Checked { manual, result } => match result {
+                    Ok(Some(release)) => {
+                        log_info!("update available: {}", release.version);
+                        self.balloon = BalloonAction::InstallUpdate;
+                        self.tray.notify(
+                            &format!("Clipin {} is available", release.version),
+                            "Click here or use the tray menu to install it.",
+                            false,
+                        );
+                        self.available_update = Some(release);
+                    }
+                    Ok(None) => {
+                        if manual {
+                            self.tray.notify(
+                                "Clipin is up to date",
+                                &format!("Version {} is the latest.", update::CURRENT_VERSION),
+                                false,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        log_warn!("update check failed: {e}");
+                        if manual {
+                            self.tray.notify("Could not check for updates", &e, true);
+                        }
+                    }
+                },
+                UpdateEvent::Installed(Ok(())) => exit = true,
+                UpdateEvent::Installed(Err(e)) => {
+                    log_error!("update failed: {e}");
+                    self.tray.notify("The update failed", &e, true);
+                }
+            }
+        }
+        exit
+    }
+
     fn settings_input(&self) -> settings::Input {
         settings::Input {
             config: self.config.clone(),
             owner: self.hwnd,
         }
     }
+}
+
+fn post(hwnd: isize, msg: u32) {
+    let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), msg, WPARAM(0), LPARAM(0)) };
 }
 
 /// Actions that must run without the app state borrowed.
@@ -428,9 +586,15 @@ fn open_settings() {
 }
 
 fn show_menu(hwnd: HWND) {
-    let Some((hotkey, status, recording)) =
-        with_app(|app| (app.config.hotkey(), app.status_line(), app.engine.is_some()))
-    else {
+    let Some((hotkey, status, recording, update, update_busy)) = with_app(|app| {
+        (
+            app.config.hotkey(),
+            app.status_line(),
+            app.engine.is_some(),
+            app.available_update.as_ref().map(|r| r.version.clone()),
+            app.update_busy,
+        )
+    }) else {
         return;
     };
 
@@ -456,6 +620,21 @@ fn show_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, &status_label);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let busy = if update_busy { MF_GRAYED } else { MF_STRING };
+        match &update {
+            Some(version) => {
+                let label = HSTRING::from(format!("Install Clipin {version}"));
+                let _ = AppendMenuW(menu, busy, CMD_INSTALL_UPDATE as usize, &label);
+            }
+            None => {
+                let _ = AppendMenuW(
+                    menu,
+                    busy,
+                    CMD_CHECK_UPDATE as usize,
+                    w!("Check for updates"),
+                );
+            }
+        }
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, w!("Exit"));
         let _ = SetMenuDefaultItem(menu, CMD_SAVE, 0);
     }
@@ -489,6 +668,12 @@ fn show_menu(hwnd: HWND) {
             }
         }
         CMD_SETTINGS => open_settings(),
+        CMD_CHECK_UPDATE => {
+            with_app(|app| app.check_update(true));
+        }
+        CMD_INSTALL_UPDATE => {
+            with_app(|app| app.install_update());
+        }
         CMD_EXIT => {
             settings::close();
             let _ = unsafe { DestroyWindow(hwnd) };
@@ -522,8 +707,13 @@ unsafe extern "system" fn main_proc(
                 WM_CONTEXTMENU => deferred = Deferred::Menu,
                 NIN_SELECT | NIN_KEYSELECT | WM_LBUTTONDBLCLK => deferred = Deferred::Settings,
                 NIN_BALLOONUSERCLICK => {
-                    if let Some(Some(path)) = with_app(|app| app.last_clip.clone()) {
-                        util::reveal_file(&path);
+                    let action = with_app(|app| (app.balloon, app.last_clip.clone()));
+                    match action {
+                        Some((BalloonAction::RevealClip, Some(path))) => util::reveal_file(&path),
+                        Some((BalloonAction::InstallUpdate, _)) => {
+                            with_app(|app| app.install_update());
+                        }
+                        _ => {}
                     }
                 }
                 _ => {}
@@ -548,6 +738,25 @@ unsafe extern "system" fn main_proc(
             return LRESULT(0);
         }
         WM_APP_SHOW_SETTINGS => deferred = Deferred::Settings,
+        WM_APP_UPDATE => {
+            match with_app(|app| app.on_update_event()) {
+                Some(true) => {
+                    settings::close();
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                }
+                Some(false) => {}
+                None => repost(),
+            }
+            return LRESULT(0);
+        }
+        WM_APP_CHECK_UPDATE => {
+            with_app(|app| app.check_update(true));
+            return LRESULT(0);
+        }
+        WM_TIMER if wparam.0 == UPDATE_TIMER => {
+            with_app(|app| app.auto_check_update());
+            return LRESULT(0);
+        }
         WM_TIMER if wparam.0 == STATUS_TIMER => {
             with_app(|app| app.refresh_tray());
             return LRESULT(0);

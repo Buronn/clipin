@@ -1,0 +1,54 @@
+name: Release
+
+# Push a tag such as v0.2.0 (matching the version in Cargo.toml) to build
+# clipin.exe and publish it as a GitHub release. The in-app updater reads
+# the latest release and its clipin.exe.sha256 checksum.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Check the tag matches Cargo.toml
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} does not match Cargo.toml version $version"
+          }
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash target/release/clipin.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  clipin.exe" | Out-File -Encoding ascii -NoNewline target/release/clipin.exe.sha256
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" `
+            target/release/clipin.exe `
+            target/release/clipin.exe.sha256 `
+            --title "Clipin ${{ github.ref_name }}" `
+            --generate-notes
