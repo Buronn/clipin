@@ -10,6 +10,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
 use windows::core::w;
 
+use super::art;
+
 #[derive(Clone, Copy)]
 pub enum IconState {
     /// Recording normally: red dot.
@@ -43,31 +45,11 @@ pub fn create(size: i32, state: IconState) -> HICON {
 
     let pixels =
         unsafe { std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize) };
-    let (dot_r, dot_g, dot_b) = match state {
-        IconState::Recording => (0xe5u8, 0x39u8, 0x35u8),
-        IconState::Error => (0x9eu8, 0x9eu8, 0x9eu8),
+    let dot = match state {
+        IconState::Recording => art::RECORDING_DOT,
+        IconState::Error => art::ERROR_DOT,
     };
-    let center = (size as f32 - 1.0) / 2.0;
-    let outer = size as f32 / 2.0;
-    let inner = outer * 0.52;
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let d = (dx * dx + dy * dy).sqrt();
-            // Anti-aliased coverage of the outer disc and the inner dot.
-            let disc = (outer - d).clamp(0.0, 1.0);
-            let dot = (inner - d).clamp(0.0, 1.0);
-            let mix = |base: u8, top: u8| -> u32 {
-                (f32::from(base) * (1.0 - dot) + f32::from(top) * dot).round() as u32
-            };
-            let r = mix(0x20, dot_r);
-            let g = mix(0x20, dot_g);
-            let b = mix(0x24, dot_b);
-            let a = (disc * 255.0).round() as u32;
-            pixels[(y * size + x) as usize] = (a << 24) | (r << 16) | (g << 8) | b;
-        }
-    }
+    pixels.copy_from_slice(&art::logo(size as u32, dot));
 
     // All-zero AND mask: the alpha channel of the color bitmap decides.
     icon_from_bitmap(color, size)

@@ -6,6 +6,7 @@
 //! own message loop), so handlers never call into Win32 modal functions
 //! while the state is borrowed.
 
+mod art;
 mod icon;
 mod settings;
 mod tray;
