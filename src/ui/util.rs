@@ -3,13 +3,11 @@
 use std::path::Path;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, HFONT};
-use windows::Win32::UI::HiDpi::SystemParametersInfoForDpi;
+use windows::Win32::Graphics::Gdi::HFONT;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextLengthW, GetWindowTextW, MB_ICONERROR, MB_ICONWARNING, MB_OK, MessageBoxW,
-    NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SW_SHOWNORMAL, SendMessageW, SetWindowTextW,
-    WM_SETFONT,
+    SW_SHOWNORMAL, SendMessageW, SetWindowTextW, WM_SETFONT,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -28,27 +26,6 @@ pub fn copy_wide(buffer: &mut [u16], text: &str) {
 /// Scales a length in 96-DPI pixels to `dpi`.
 pub fn scale(value: i32, dpi: u32) -> i32 {
     (value as i64 * dpi as i64 / 96) as i32
-}
-
-/// The system message font (what dialogs use) at `dpi`.
-pub fn message_font(dpi: u32) -> HFONT {
-    let mut metrics = NONCLIENTMETRICSW {
-        cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
-        ..Default::default()
-    };
-    let ok = unsafe {
-        SystemParametersInfoForDpi(
-            SPI_GETNONCLIENTMETRICS.0,
-            metrics.cbSize,
-            Some((&mut metrics as *mut NONCLIENTMETRICSW).cast()),
-            0,
-            dpi,
-        )
-    };
-    if ok.is_err() {
-        return HFONT::default();
-    }
-    unsafe { CreateFontIndirectW(&metrics.lfMessageFont) }
 }
 
 pub fn set_font(hwnd: HWND, font: HFONT) {

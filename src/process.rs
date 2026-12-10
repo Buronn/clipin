@@ -99,7 +99,6 @@ fn image_name(handle: HANDLE) -> Option<String> {
 #[derive(Clone, Debug)]
 pub struct WindowInfo {
     pub hwnd: HWND,
-    pub pid: u32,
     pub exe: String,
     pub title: String,
     pub area: i64,
@@ -130,7 +129,6 @@ pub fn list_windows() -> Vec<WindowInfo> {
         let area = i64::from(rect.right - rect.left) * i64::from(rect.bottom - rect.top);
         out.push(WindowInfo {
             hwnd,
-            pid,
             exe,
             title: window_title(hwnd),
             area,

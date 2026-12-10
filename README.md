@@ -15,20 +15,25 @@ Foundation, WASAPI): no `ffmpeg.exe`, no external processes.
   scaling and encoding all happen in video memory.
 - In-memory replay buffer of encoded packets, trimmed by whole GOPs, so every
   clip starts on a keyframe. Saving is a copy, never a re-encode.
-- System audio (WASAPI loopback) and any number of microphones, mixed into
-  one track and optionally also stored as separate tracks for editing
-  (DaVinci Resolve, Premiere, Vegas and Audacity show each track).
+- Records a whole monitor or only the window of one application (a game,
+  for example), followed by executable name.
+- System audio (WASAPI loopback), any number of microphones and the audio
+  of individual applications (process loopback), mixed into one track and
+  optionally also stored as separate tracks for editing (DaVinci Resolve,
+  Premiere, Vegas and Audacity show each track).
 - Configurable replay length, resolution (downscaling on the GPU), frame
   rate, bitrates, monitor and capture method.
 - Global hotkey (default `Alt+F10`), tray icon with menu, notification when a
   clip is saved (click it to show the file).
-- Settings window built from native Win32 controls; settings are stored in a
-  readable TOML file.
+- Settings window in the style of the Windows 11 settings app (native
+  Win32, no web runtime); settings are stored in a readable TOML file.
+- Updates itself from the GitHub releases, after asking.
 - Start with Windows (optional).
 
 ## Requirements
 
-- Windows 10 version 1903 or later, 64-bit
+- Windows 10 version 1903 or later, 64-bit (application audio needs
+  Windows 10 2004 or later)
 - A GPU with a hardware H.264 encoder (NVENC, AMF or Quick Sync)
 - To build: Rust stable with the MSVC toolchain (`x86_64-pc-windows-msvc`)
   and the Visual Studio Build Tools (C++ workload, Windows SDK)
@@ -42,13 +47,17 @@ cargo build --release
 The executable is `target\release\clipin.exe` (about 1 MB, no runtime
 dependencies besides Windows).
 
+Prebuilt executables are attached to every
+[GitHub release](https://github.com/Buronn/clipin/releases).
+
 ## Usage
 
 Run `clipin.exe`. It starts recording and adds a red dot icon to the
 notification area.
 
 - Press the hotkey (`Alt+F10` by default) to save the last N seconds.
-- Right-click the tray icon for: Save clip, Open clips folder, Settings, Exit.
+- Right-click the tray icon for: Save clip, Open clips folder, Settings,
+  Check for updates, Exit.
 - Left-click the tray icon (or launch `clipin.exe` again) to open Settings.
 
 Clips are saved to `%USERPROFILE%\Videos\Clips` by default, named
@@ -60,16 +69,30 @@ Clips are saved to `%USERPROFILE%\Videos\Clips` by default, named
 |---|---|
 | One | 1: that source |
 | Several, "separate tracks" off | 1: mix of all sources |
-| Several, "separate tracks" on | 1: mix, 2: system audio, 3+: one per microphone |
+| Several, "separate tracks" on | 1: mix, then one track per source (system audio, microphones, applications) |
 
 Regular players play track 1 (the mix); editors show all of them.
+
+Applications are always stored in their own tracks. When system audio is
+also recorded they are left out of the mix, because system audio already
+contains them; without system audio they are part of the mix. Audio of an
+application that is not running reads as silence, and capture starts as
+soon as it launches.
 
 ### Capture methods
 
 | Method | Notes |
 |---|---|
-| Desktop Duplication (default) | No border. Monitors only. The cursor is drawn by Clipin. |
-| Windows Graphics Capture | Windows 10 always draws a yellow border around the captured monitor (Windows 11 lets Clipin hide it). |
+| Desktop Duplication (default) | No border. A window is cropped out of its monitor, so windows on top of it show up too. The cursor is drawn by Clipin. |
+| Windows Graphics Capture | Records a window's own content, even when covered. Windows 10 always draws a yellow border around what is captured (Windows 11 lets Clipin hide it). |
+
+### Recording one application
+
+In Settings > Video, choose "An application's window" and pick or type the
+executable (for example `game.exe`). Clipin records its largest window,
+follows it when it moves and restarts the recording when it is resized.
+While the application is not running, or minimized, the monitor is
+recorded instead.
 
 ## Configuration
 
@@ -81,9 +104,11 @@ buffer_seconds = 30
 hotkey = "Alt+F10"            # e.g. "Ctrl+Shift+F12", "Win+Alt+R", "PrintScreen"
 output_dir = 'C:\Users\me\Videos\Clips'
 start_with_windows = false
+check_updates = true          # look for a new release once a day
 
 [video]
 monitor = ""                  # "" = primary, or e.g. "\\.\DISPLAY2"
+window_app = ""               # "" = whole monitor, or e.g. "game.exe"
 capture_method = "dxgi"       # "dxgi" or "wgc"
 fps = 60
 bitrate_mbps = 20
@@ -101,6 +126,11 @@ bitrate_kbps = 160            # 96, 128, 160 or 192
 id = ""                       # "" = default microphone, or an endpoint id
 name = "Default microphone"
 volume = 100
+
+[[audio.applications]]
+exe = "discord.exe"           # executable name
+name = ""                     # track name; "" = executable name
+volume = 100
 ```
 
 The log is written to `%LOCALAPPDATA%\Clipin\clipin.log`.
@@ -113,6 +143,8 @@ These commands are meant for testing and troubleshooting:
 clipin --test-clip [seconds]  Record for the given time, save a clip, print CPU/RAM usage
 clipin --probe <file.mp4>     Decode a clip with Media Foundation and print its streams
 clipin --list-devices         List monitors and microphones (with their ids)
+clipin --list-windows         List windows that can be recorded, with their executables
+clipin --check-update         Look for a newer release on GitHub
 ```
 
 Release builds are GUI applications; from PowerShell, pipe the output
@@ -146,9 +178,28 @@ WASAPI reports, so audio and video stay in sync.
 ## Known limitations
 
 - HDR monitors are captured without HDR metadata.
-- Window capture is not implemented yet (monitors only).
 - If a game changes the display mode, recording restarts and the buffer is
   cleared.
+
+## Updates and releases
+
+Clipin checks `https://api.github.com/repos/Buronn/clipin/releases/latest`
+once a day (can be turned off in Settings > Updates). When a newer version
+exists it shows a notification; clicking it, or "Install" in the tray menu,
+downloads `clipin.exe`, verifies it against the `clipin.exe.sha256` of the
+release, swaps it in place of the running executable and restarts.
+
+Releases are built by GitHub Actions: pushing a tag `vX.Y.Z` that matches
+the version in `Cargo.toml` runs `.github/workflows/release.yml`, which
+tests, builds and publishes the release with both files. Every push to
+`main` runs formatting, clippy, tests and a build (`ci.yml`), and keeps the
+executable as a workflow artifact.
+
+```powershell
+# after bumping version in Cargo.toml and committing
+git tag v0.2.0
+git push origin v0.2.0
+```
 
 ## License
 
