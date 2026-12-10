@@ -32,6 +32,8 @@ Foundation, WASAPI): no `ffmpeg.exe`, no external processes.
   running applications (with their icons) to switch the source in one
   click, and the audio sources with live level meters. "Apply" switches
   the recording without closing the window.
+- Light and dark theme; by default it follows the app mode chosen in the
+  Windows settings (dark title bar, lists and menus included).
 - Updates itself from the GitHub releases, after asking.
 - Start with Windows (optional).
 

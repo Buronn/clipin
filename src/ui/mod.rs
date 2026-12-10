@@ -9,6 +9,7 @@
 mod art;
 mod icon;
 mod settings;
+mod theme;
 mod tray;
 mod util;
 
@@ -37,8 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, SetTimer, TPM_BOTTOMALIGN,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
-    WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_NULL, WM_TIMER, WNDCLASSEXW,
-    WS_OVERLAPPED,
+    WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_NULL, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSEXW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -197,6 +198,7 @@ pub fn run(config: Config, config_path: PathBuf) -> Result<()> {
     settings::register_class(instance.into())?;
 
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    theme::set_app_mode(theme::is_dark(&config.theme));
     let tray = Tray::new(hwnd, WM_APP_TRAY);
     if !tray.add() {
         log_warn!("could not add the tray icon (Explorer not running?)");
@@ -741,9 +743,13 @@ unsafe extern "system" fn main_proc(
         WM_APP_SETTINGS_DONE => {
             let saved = wparam.0 == 1;
             let pending = if saved { settings::take_result() } else { None };
-            let handled = with_app(|app| match pending {
-                Some(config) => app.apply_config(config),
-                None => app.register_hotkey(false),
+            let handled = with_app(|app| {
+                match pending {
+                    Some(config) => app.apply_config(config),
+                    None => app.register_hotkey(false),
+                }
+                // Undo a theme previewed in the settings and not saved.
+                theme::set_app_mode(theme::is_dark(&app.config.theme));
             });
             if handled.is_none() {
                 log_warn!("settings result arrived while busy; ignored");
@@ -787,6 +793,10 @@ unsafe extern "system" fn main_proc(
         WM_TIMER if wparam.0 == STATUS_TIMER => {
             with_app(|app| app.refresh_tray());
             return LRESULT(0);
+        }
+        WM_SETTINGCHANGE => {
+            // Tray menu: follow the Windows app mode when the theme is "system".
+            with_app(|app| theme::set_app_mode(theme::is_dark(&app.config.theme)));
         }
         WM_DESTROY => {
             unsafe { PostQuitMessage(0) };

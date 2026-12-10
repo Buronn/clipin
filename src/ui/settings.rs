@@ -25,8 +25,9 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DT_CALCRECT,
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
     DT_WORDBREAK, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, Ellipse, EndPaint, FW_NORMAL,
-    FW_SEMIBOLD, FillRect, GetDC, GetStockObject, HALFTONE, HBRUSH, HDC, HFONT, HGDIOBJ,
-    InvalidateRect, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, ReleaseDC, RoundRect,
+    FW_SEMIBOLD, FillRect, FrameRect, GetDC, GetStockObject, GetWindowDC, HALFTONE, HBRUSH, HDC,
+    HFONT, HGDIOBJ, InvalidateRect, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
+    RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow, ReleaseDC, RoundRect,
     SRCCOPY, ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetBrushOrgEx, SetStretchBltMode,
     SetTextColor, StretchBlt, TRANSPARENT,
 };
@@ -35,50 +36,53 @@ use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, HIMAGELIST, HKM_GETHOTKEY, HKM_SETHOTKEY, HOTKEY_CLASSW, HOTKEYF_ALT,
-    HOTKEYF_CONTROL, HOTKEYF_SHIFT, ILC_COLOR32, ImageList_Create, ImageList_Destroy,
-    ImageList_ReplaceIcon, LIST_VIEW_ITEM_STATE_FLAGS, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH,
-    LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW, LVIF_IMAGE, LVIF_TEXT, LVIR_ICON, LVIS_FOCUSED,
-    LVIS_SELECTED, LVIS_STATEIMAGEMASK, LVITEMW, LVM_DELETEALLITEMS, LVM_ENSUREVISIBLE,
-    LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETNEXTITEM, LVM_GETSUBITEMRECT, LVM_INSERTCOLUMNW,
-    LVM_INSERTITEMW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETICONSPACING, LVM_SETIMAGELIST,
-    LVM_SETITEMSTATE, LVM_SETITEMTEXTW, LVN_ITEMCHANGED, LVNI_SELECTED, LVS_AUTOARRANGE,
-    LVS_EX_CHECKBOXES, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_ICON, LVS_NOSORTHEADER,
-    LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, LVSIL_NORMAL, LVSIL_SMALL, NM_CLICK,
-    NM_CUSTOMDRAW, NMHDR, NMLISTVIEW, NMLVCUSTOMDRAW, ODS_FOCUS, SetWindowTheme, TBM_SETPOS,
-    TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TBS_NOTICKS, TRACKBAR_CLASSW, UDM_SETPOS32,
-    UDM_SETRANGE32, UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_AUTOBUDDY, UDS_NOTHOUSANDS, UDS_SETBUDDYINT,
-    UPDOWN_CLASSW, WC_BUTTONW, WC_COMBOBOXW, WC_EDITW, WC_LISTVIEWW, WC_STATICW, WM_MOUSELEAVE,
+    CDIS_FOCUS, CDIS_SELECTED, DRAWITEMSTRUCT, HIMAGELIST, HKM_GETHOTKEY, HKM_SETHOTKEY,
+    HOTKEY_CLASSW, HOTKEYF_ALT, HOTKEYF_CONTROL, HOTKEYF_SHIFT, ILC_COLOR32, ImageList_Create,
+    ImageList_Destroy, ImageList_ReplaceIcon, LIST_VIEW_ITEM_STATE_FLAGS, LVCF_FMT, LVCF_TEXT,
+    LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW, LVIF_IMAGE, LVIF_TEXT, LVIR_ICON,
+    LVIS_FOCUSED, LVIS_SELECTED, LVIS_STATEIMAGEMASK, LVITEMW, LVM_DELETEALLITEMS,
+    LVM_ENSUREVISIBLE, LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETNEXTITEM, LVM_GETSUBITEMRECT,
+    LVM_INSERTCOLUMNW, LVM_INSERTITEMW, LVM_SETBKCOLOR, LVM_SETEXTENDEDLISTVIEWSTYLE,
+    LVM_SETICONSPACING, LVM_SETIMAGELIST, LVM_SETITEMSTATE, LVM_SETITEMTEXTW, LVM_SETTEXTBKCOLOR,
+    LVM_SETTEXTCOLOR, LVN_ITEMCHANGED, LVNI_SELECTED, LVS_AUTOARRANGE, LVS_EX_CHECKBOXES,
+    LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_ICON, LVS_NOCOLUMNHEADER, LVS_REPORT,
+    LVS_SHOWSELALWAYS, LVS_SINGLESEL, LVSIL_NORMAL, LVSIL_SMALL, NM_CLICK, NM_CUSTOMDRAW, NMHDR,
+    NMLISTVIEW, NMLVCUSTOMDRAW, ODS_FOCUS, SetWindowTheme, TBM_SETPOS, TBM_SETRANGEMAX,
+    TBM_SETRANGEMIN, TBS_HORZ, TBS_NOTICKS, TRACKBAR_CLASSW, UDM_SETPOS32, UDM_SETRANGE32,
+    UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_AUTOBUDDY, UDS_NOTHOUSANDS, UDS_SETBUDDYINT, UPDOWN_CLASSW,
+    WC_BUTTONW, WC_COMBOBOXW, WC_EDITW, WC_LISTVIEWW, WC_STATICW, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetKeyState, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL,
-    VK_SHIFT, VK_TAB,
+    EnableWindow, GetFocus, GetKeyState, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_CONTROL, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
-    SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON,
-    SHGetFileInfoW, SIGDN_FILESYSPATH, ShellExecuteW,
+    DefSubclassProc, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
+    IShellItem, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+    SHGFI_SMALLICON, SHGetFileInfoW, SIGDN_FILESYSPATH, SetWindowSubclass, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BS_DEFPUSHBUTTON, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
-    CBS_DROPDOWNLIST, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, ES_AUTOHSCROLL, ES_NUMBER, GWLP_USERDATA, GetClientRect, GetCursorPos,
-    GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HICON, HMENU, ICON_BIG,
+    CBN_SELCHANGE, CBS_DROPDOWNLIST, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DestroyWindow, ES_AUTOHSCROLL, ES_NUMBER, GW_CHILD, GW_HWNDNEXT, GWL_STYLE,
+    GWLP_USERDATA, GetCaretPos, GetClassNameW, GetClientRect, GetCursorPos, GetParent,
+    GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, HICON, HMENU, ICON_BIG,
     ICON_SMALL, IDC_ARROW, IDC_HAND, IDCANCEL, IDOK, IsDialogMessageW, IsHungAppWindow, IsIconic,
     IsWindow, KillTimer, LoadCursorW, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
     PostMessageW, RegisterClassExW, SM_CXICON, SM_CXSCREEN, SM_CXSMICON, SM_CYSCREEN, SW_HIDE,
-    SW_SHOW, SW_SHOWNORMAL, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
+    SW_SHOW, SW_SHOWNORMAL, SendMessageW, SetCaretPos, SetCursor, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, ShowWindow, TPM_RETURNCMD, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NOTIFY, WM_PAINT,
-    WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
-    WS_VSCROLL,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_GETFONT, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_NCPAINT, WM_NOTIFY, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use super::icon::{self, IconState};
+use super::theme;
 use super::util::{self, scale};
 use super::{WM_APP_CHECK_UPDATE, WM_APP_SETTINGS_APPLY, WM_APP_SETTINGS_DONE};
 use crate::audio::Meter;
@@ -124,6 +128,7 @@ const CDRF_DODEFAULT: isize = 0;
 const CDRF_NOTIFYPOSTPAINT: isize = 0x10;
 const CDRF_NOTIFYITEMDRAW: isize = 0x20;
 const CDRF_NOTIFYSUBITEMDRAW: isize = 0x20;
+const CDRF_NEWFONT: isize = 0x2;
 /// PrintWindow: client area only, including DirectX content.
 const PW_CLIENT_FULL: u32 = 0x1 | 0x2;
 
@@ -171,6 +176,49 @@ const METER_CLIP: u32 = rgb(209, 52, 56);
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
+}
+
+/// Background of edit boxes and drop-down lists in dark mode.
+const DARK_INPUT: u32 = rgb(45, 45, 45);
+const DARK_INPUT_BORDER: u32 = rgb(110, 110, 110);
+/// Selected row of the audio list in dark mode.
+const DARK_ROW_SELECTED: u32 = rgb(70, 70, 70);
+
+thread_local! {
+    /// Whether the settings window is painted dark.
+    static DARK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The color to paint for a light-theme color: itself in light mode, its
+/// dark counterpart in dark mode. Colors that look right on both (the
+/// preview, the recording dot, the meters) are returned unchanged.
+fn tone(color: u32) -> u32 {
+    if !DARK.with(Cell::get) {
+        return color;
+    }
+    match color {
+        BACKGROUND => rgb(32, 32, 32),
+        CARD => rgb(43, 43, 43),
+        CARD_BORDER => rgb(56, 56, 56),
+        NAV_SELECTED => rgb(50, 50, 50),
+        NAV_HOVER => rgb(45, 45, 45),
+        ACCENT => rgb(76, 194, 255),
+        TEXT => rgb(255, 255, 255),
+        TEXT_SECONDARY => rgb(190, 190, 190),
+        TOGGLE_OFF_BORDER | TOGGLE_OFF_KNOB => rgb(200, 200, 200),
+        METER_TRACK => rgb(72, 72, 72),
+        other => other,
+    }
+}
+
+/// Color of the glyph icons in the lists.
+fn glyph_color(dim: bool) -> (u8, u8, u8) {
+    match (DARK.with(Cell::get), dim) {
+        (false, false) => (60, 60, 60),
+        (false, true) => (150, 150, 150),
+        (true, false) => (215, 215, 215),
+        (true, true) => (120, 120, 120),
+    }
 }
 
 // Layout in 96-DPI pixels.
@@ -402,6 +450,7 @@ struct Controls {
     hotkey: HWND,
     output: HWND,
     autostart: HWND,
+    theme: HWND,
     video_list: HWND,
     method: HWND,
     resolution: HWND,
@@ -424,6 +473,8 @@ struct Settings {
     fonts: Fonts,
     icons: [HICON; 2],
     card_brush: HBRUSH,
+    /// Background of edit boxes and drop-down lists (dark mode only).
+    input_brush: HBRUSH,
     base: Config,
     page: Page,
     hover: Option<usize>,
@@ -571,7 +622,10 @@ pub fn open(input: Input) -> Result<()> {
     };
     STATE.with(|cell| *cell.borrow_mut() = Some(state));
     OPEN_HWND.with(|cell| cell.set(hwnd.0 as isize));
-    with_state(|s| s.show_page(Page::Capture));
+    with_state(|s| {
+        s.apply_theme();
+        s.show_page(Page::Capture);
+    });
     unsafe {
         let _ = SetTimer(Some(hwnd), TIMER_ID, TIMER_MS, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -939,6 +993,7 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
         (key.vk as usize) | (to_hotkeyf(key.modifiers) << 8),
         0,
     );
+    let _ = unsafe { SetWindowSubclass(hotkey, Some(hotkey_proc), 1, 0) };
     let slot = b.row("Clips folder", "", 380);
     let output = b.make(
         WC_EDITW,
@@ -958,6 +1013,18 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
         TOGGLE_W + 44,
     );
     let autostart = b.toggle(&slot, config.start_with_windows)?;
+    b.section("Appearance");
+    let slot = b.row(
+        "Theme",
+        "Light or dark, or the app mode chosen in the Windows settings.",
+        200,
+    );
+    let theme_labels: Vec<String> = theme::THEMES.iter().map(|(_, l)| l.to_string()).collect();
+    let theme_index = theme::THEMES
+        .iter()
+        .position(|(id, _)| *id == config.theme)
+        .unwrap_or(0);
+    let theme = b.combo(&slot, 200, &theme_labels, theme_index)?;
 
     // Capture -----------------------------------------------------------
     b.begin_page(Page::Capture, "Capture");
@@ -994,7 +1061,7 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
     let sources = b.make(
         WC_LISTVIEWW,
         "",
-        LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_TABSTOP.0,
+        LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOCOLUMNHEADER | WS_TABSTOP.0,
         card.left + 6,
         card.top + 6,
         list_w,
@@ -1215,6 +1282,7 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
     let video_selected = index_of(&video_items, &base_choice).unwrap_or(0);
 
     let card_brush = unsafe { CreateSolidBrush(COLORREF(CARD)) };
+    let input_brush = unsafe { CreateSolidBrush(COLORREF(DARK_INPUT)) };
     let mut state = Settings {
         hwnd,
         owner: input.owner,
@@ -1222,6 +1290,7 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
         fonts,
         icons,
         card_brush,
+        input_brush,
         rows: source_rows(&config),
         base: config,
         page: Page::Capture,
@@ -1250,6 +1319,7 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
             hotkey,
             output,
             autostart,
+            theme,
             video_list,
             method,
             resolution,
@@ -1548,6 +1618,81 @@ fn file_icon(path: &str, small: bool) -> Option<HICON> {
     (found != 0 && !info.hIcon.is_invalid()).then_some(info.hIcon)
 }
 
+/// The hotkey control paints a white field and ignores WM_CTLCOLOR*, so in
+/// dark mode it is painted here: the same text, on the dark input color.
+unsafe extern "system" fn hotkey_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if !DARK.with(Cell::get) || !matches!(msg, WM_PAINT | WM_ERASEBKGND | WM_NCPAINT) {
+        return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    }
+    if msg == WM_ERASEBKGND {
+        return LRESULT(1);
+    }
+    if msg == WM_NCPAINT {
+        // The border, in the gray of the dark edit boxes.
+        unsafe {
+            let hdc = GetWindowDC(Some(hwnd));
+            let mut frame = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut frame);
+            let frame = RECT {
+                left: 0,
+                top: 0,
+                right: frame.right - frame.left,
+                bottom: frame.bottom - frame.top,
+            };
+            let brush = CreateSolidBrush(COLORREF(DARK_INPUT_BORDER));
+            FrameRect(hdc, &frame, brush);
+            let _ = DeleteObject(brush.into());
+            ReleaseDC(Some(hwnd), hdc);
+        }
+        return LRESULT(0);
+    }
+    let value = send(hwnd, HKM_GETHOTKEY, 0, 0) as u32;
+    let (vk, flags) = (value & 0xff, (value >> 8) & 0xff);
+    let modifiers = from_hotkeyf(flags);
+    let text = if vk != 0 {
+        hotkey::Hotkey { modifiers, vk }.to_string()
+    } else if modifiers != 0 {
+        // A modifier held without a key yet: "Ctrl+".
+        let mut parts = hotkey::Hotkey {
+            modifiers,
+            vk: 0x41,
+        }
+        .to_string();
+        parts.truncate(parts.len() - 1);
+        parts
+    } else {
+        "None".to_string()
+    };
+    let font = HFONT(send(hwnd, WM_GETFONT, 0, 0) as _);
+    unsafe {
+        let mut paint = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut paint);
+        SetBkMode(hdc, TRANSPARENT);
+        let mut client = RECT::default();
+        let _ = GetClientRect(hwnd, &mut client);
+        let brush = CreateSolidBrush(COLORREF(DARK_INPUT));
+        FillRect(hdc, &client, brush);
+        let _ = DeleteObject(brush.into());
+        client.left += 2;
+        draw_text(hdc, client, &text, font, TEXT, false);
+        if GetFocus() == hwnd {
+            let x = client.left + text_width(hdc, &text, font);
+            let mut caret = POINT::default();
+            let _ = GetCaretPos(&mut caret);
+            let _ = SetCaretPos(x, caret.y);
+        }
+        let _ = EndPaint(hwnd, &paint);
+    }
+    LRESULT(0)
+}
+
 fn to_hotkeyf(modifiers: u32) -> usize {
     let mut flags = 0;
     if modifiers & hotkey::MOD_ALT != 0 {
@@ -1698,6 +1843,78 @@ fn print_window(hdc: HDC, area: RECT, window: HWND) -> bool {
 }
 
 impl Settings {
+    /// Applies the theme chosen in the Theme box (light or dark) to the
+    /// painted parts, the title bar and every control.
+    fn apply_theme(&mut self) {
+        let setting = theme::THEMES
+            .get(Self::combo_index(self.c.theme))
+            .map(|(id, _)| *id)
+            .unwrap_or("system");
+        let dark = theme::is_dark(setting);
+        let changed = DARK.with(|d| d.replace(dark)) != dark;
+        theme::set_app_mode(dark);
+        theme::allow_dark(self.hwnd, dark);
+        theme::title_bar(self.hwnd, dark);
+
+        let mut child = unsafe { GetWindow(self.hwnd, GW_CHILD) }.ok();
+        while let Some(control) = child.filter(|c| !c.is_invalid()) {
+            self.theme_control(control, dark);
+            child = unsafe { GetWindow(control, GW_HWNDNEXT) }.ok();
+        }
+
+        unsafe {
+            let _ = DeleteObject(self.card_brush.into());
+            self.card_brush = CreateSolidBrush(COLORREF(tone(CARD)));
+        }
+        if changed {
+            // The glyph icons of the lists are drawn in the theme's color.
+            self.fill_video_list();
+            self.sync_checks();
+            self.fill_source_list();
+        }
+        unsafe {
+            let _ = RedrawWindow(
+                Some(self.hwnd),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN,
+            );
+        }
+    }
+
+    fn theme_control(&self, control: HWND, dark: bool) {
+        let mut name = [0u16; 64];
+        let len = unsafe { GetClassNameW(control, &mut name) }.max(0) as usize;
+        let class = String::from_utf16_lossy(&name[..len]).to_ascii_lowercase();
+        let style = unsafe { GetWindowLongPtrW(control, GWL_STYLE) } as u32;
+        theme::allow_dark(control, dark);
+        let set = |name: PCWSTR| {
+            let _ = unsafe { SetWindowTheme(control, name, PCWSTR::null()) };
+        };
+        match class.as_str() {
+            "syslistview32" => {
+                set(if dark {
+                    w!("DarkMode_Explorer")
+                } else {
+                    w!("Explorer")
+                });
+                let back = tone(CARD) as isize;
+                let text = tone(TEXT) as isize;
+                send(control, LVM_SETBKCOLOR, 0, back);
+                send(control, LVM_SETTEXTBKCOLOR, 0, back);
+                send(control, LVM_SETTEXTCOLOR, 0, text);
+            }
+            // Owner-drawn toggles paint themselves.
+            "button" if style & 0xf == BS_OWNERDRAW as u32 => {}
+            "combobox" | "edit" if dark => set(w!("DarkMode_CFD")),
+            _ if dark => set(w!("DarkMode_Explorer")),
+            // Back to the default visual style.
+            _ => unsafe {
+                let _ = SetWindowTheme(control, PCWSTR::null(), PCWSTR::null());
+            },
+        }
+    }
+
     fn show_page(&mut self, page: Page) {
         self.page = page;
         let mut first = None;
@@ -1729,10 +1946,12 @@ impl Settings {
             .video_items
             .iter()
             .map(|item| match (&item.choice, &item.path) {
-                (VideoChoice::Monitor(_), _) => icon::glyph(size, GLYPH_MONITOR, (60, 60, 60)),
+                (VideoChoice::Monitor(_), _) => {
+                    icon::glyph(size, GLYPH_MONITOR, glyph_color(false))
+                }
                 (VideoChoice::App(_), Some(path)) => file_icon(path, false)
-                    .unwrap_or_else(|| icon::glyph(size, GLYPH_APP, (60, 60, 60))),
-                (VideoChoice::App(_), None) => icon::glyph(size, GLYPH_APP, (150, 150, 150)),
+                    .unwrap_or_else(|| icon::glyph(size, GLYPH_APP, glyph_color(false))),
+                (VideoChoice::App(_), None) => icon::glyph(size, GLYPH_APP, glyph_color(true)),
             })
             .collect();
         set_image_list(self.c.video_list, LVSIL_NORMAL, image_list(size, &icons));
@@ -1943,7 +2162,7 @@ impl Settings {
     fn fill_source_list(&mut self) {
         send(self.c.sources, LVM_DELETEALLITEMS, 0, 0);
         let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
-        let gray = (70, 70, 70);
+        let gray = glyph_color(false);
         let mut icons = vec![
             icon::glyph(size, GLYPH_SPEAKER, gray),
             icon::glyph(size, GLYPH_MICROPHONE, gray),
@@ -2254,6 +2473,10 @@ impl Settings {
             .map(|b| b / 1000)
             .unwrap_or(160);
         config.check_updates = toggle_on(self.c.check_updates);
+        config.theme = theme::THEMES
+            .get(Self::combo_index(self.c.theme))
+            .map(|(id, _)| id.to_string())
+            .unwrap_or_else(|| "system".into());
 
         config.sanitize();
         Ok(config)
@@ -2574,7 +2797,7 @@ impl Settings {
 
     /// NM_CUSTOMDRAW of the two lists: the recording badge on the video
     /// tile being captured and the level meters of the audio sources.
-    fn custom_draw(&self, draw: &NMLVCUSTOMDRAW) -> isize {
+    fn custom_draw(&self, draw: &mut NMLVCUSTOMDRAW) -> isize {
         let stage = draw.nmcd.dwDrawStage.0;
         let list = draw.nmcd.hdr.hwndFrom;
         if list == self.c.video_list {
@@ -2593,12 +2816,16 @@ impl Settings {
         if list == self.c.sources {
             return match stage {
                 CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
-                CDDS_ITEMPREPAINT => CDRF_NOTIFYSUBITEMDRAW,
+                CDDS_ITEMPREPAINT => {
+                    self.dark_selection(draw);
+                    CDRF_NOTIFYSUBITEMDRAW | CDRF_NEWFONT
+                }
                 s if s == CDDS_ITEMPREPAINT | CDDS_SUBITEM => {
+                    self.dark_selection(draw);
                     if draw.iSubItem == 1 {
-                        CDRF_NOTIFYPOSTPAINT
+                        CDRF_NOTIFYPOSTPAINT | CDRF_NEWFONT
                     } else {
-                        CDRF_DODEFAULT
+                        CDRF_NEWFONT
                     }
                 }
                 s if s == CDDS_ITEMPOSTPAINT | CDDS_SUBITEM => {
@@ -2611,6 +2838,29 @@ impl Settings {
             };
         }
         CDRF_DODEFAULT
+    }
+
+    /// In dark mode the list paints the selection of an unfocused list with
+    /// a light system color, unreadable under white text: paint selected
+    /// rows with the theme's selection color instead.
+    fn dark_selection(&self, draw: &mut NMLVCUSTOMDRAW) {
+        if !DARK.with(Cell::get) {
+            return;
+        }
+        let state = send(
+            self.c.sources,
+            LVM_GETITEMSTATE,
+            draw.nmcd.dwItemSpec,
+            LVIS_SELECTED.0 as isize,
+        );
+        let selected = state as u32 & LVIS_SELECTED.0 != 0;
+        draw.nmcd.uItemState &= !(CDIS_SELECTED | CDIS_FOCUS);
+        draw.clrText = COLORREF(tone(TEXT));
+        draw.clrTextBk = COLORREF(if selected {
+            DARK_ROW_SELECTED
+        } else {
+            tone(CARD)
+        });
     }
 
     /// A red dot on the icon of the tile being recorded.
@@ -2723,7 +2973,7 @@ impl Settings {
 
 fn fill(hdc: HDC, r: RECT, color: u32) {
     unsafe {
-        let brush = CreateSolidBrush(COLORREF(color));
+        let brush = CreateSolidBrush(COLORREF(tone(color)));
         FillRect(hdc, &r, brush);
         let _ = DeleteObject(brush.into());
     }
@@ -2731,9 +2981,9 @@ fn fill(hdc: HDC, r: RECT, color: u32) {
 
 fn round_rect(hdc: HDC, r: RECT, radius: i32, color: u32, border: Option<u32>) {
     unsafe {
-        let brush = CreateSolidBrush(COLORREF(color));
+        let brush = CreateSolidBrush(COLORREF(tone(color)));
         let pen: HGDIOBJ = match border {
-            Some(border) => CreatePen(PS_SOLID, 1, COLORREF(border)).into(),
+            Some(border) => CreatePen(PS_SOLID, 1, COLORREF(tone(border))).into(),
             None => GetStockObject(NULL_PEN),
         };
         let old_brush = SelectObject(hdc, brush.into());
@@ -2760,7 +3010,7 @@ fn round_rect(hdc: HDC, r: RECT, radius: i32, color: u32, border: Option<u32>) {
 
 fn ellipse(hdc: HDC, r: RECT, color: u32) {
     unsafe {
-        let brush = CreateSolidBrush(COLORREF(color));
+        let brush = CreateSolidBrush(COLORREF(tone(color)));
         let old_brush = SelectObject(hdc, brush.into());
         let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
         let _ = Ellipse(hdc, r.left, r.top, r.right + 1, r.bottom + 1);
@@ -2784,7 +3034,7 @@ fn draw_text(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32, right: 
     };
     unsafe {
         let old = SelectObject(hdc, font.into());
-        SetTextColor(hdc, COLORREF(color));
+        SetTextColor(hdc, COLORREF(tone(color)));
         let align = if right { DT_RIGHT } else { DT_LEFT };
         DrawTextW(
             hdc,
@@ -2802,7 +3052,7 @@ fn draw_wrapped(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32) {
     };
     unsafe {
         let old = SelectObject(hdc, font.into());
-        SetTextColor(hdc, COLORREF(color));
+        SetTextColor(hdc, COLORREF(tone(color)));
         DrawTextW(
             hdc,
             &mut wide,
@@ -2819,7 +3069,7 @@ fn draw_centered(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32) {
     };
     unsafe {
         let old = SelectObject(hdc, font.into());
-        SetTextColor(hdc, COLORREF(color));
+        SetTextColor(hdc, COLORREF(tone(color)));
         DrawTextW(
             hdc,
             &mut wide,
@@ -2990,10 +3240,32 @@ unsafe extern "system" fn settings_proc(
             let hdc = HDC(wparam.0 as _);
             if let Some(brush) = with_state(|s| s.card_brush) {
                 unsafe {
-                    SetBkColor(hdc, COLORREF(CARD));
-                    SetTextColor(hdc, COLORREF(TEXT));
+                    SetBkColor(hdc, COLORREF(tone(CARD)));
+                    SetTextColor(hdc, COLORREF(tone(TEXT)));
                 }
                 return LRESULT(brush.0 as isize);
+            }
+            Action::None
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX if DARK.with(Cell::get) => {
+            let hdc = HDC(wparam.0 as _);
+            if let Some(brush) = with_state(|s| s.input_brush) {
+                unsafe {
+                    SetBkColor(hdc, COLORREF(DARK_INPUT));
+                    SetTextColor(hdc, COLORREF(tone(TEXT)));
+                }
+                return LRESULT(brush.0 as isize);
+            }
+            Action::None
+        }
+        WM_SETTINGCHANGE => {
+            // The Windows app mode changed: follow it if the theme is "system".
+            if lparam.0 != 0 {
+                let area =
+                    unsafe { PCWSTR(lparam.0 as *const u16).to_string() }.unwrap_or_default();
+                if area == "ImmersiveColorSet" {
+                    with_state(|s| s.apply_theme());
+                }
             }
             Action::None
         }
@@ -3087,6 +3359,12 @@ unsafe extern "system" fn settings_proc(
             } else if id == ID_BROWSE {
                 with_state(|s| Action::Browse(s.c.output, util::window_text(s.c.output)))
                     .unwrap_or(Action::None)
+            } else if code == CBN_SELCHANGE
+                && with_state(|s| s.c.theme.0 as isize == lparam.0).unwrap_or(false)
+            {
+                // Preview the theme right away.
+                with_state(|s| s.apply_theme());
+                Action::None
             } else if id == ID_REFRESH {
                 with_state(|s| s.refresh_apps());
                 Action::None
@@ -3121,7 +3399,7 @@ unsafe extern "system" fn settings_proc(
             let header = unsafe { &*(lparam.0 as *const NMHDR) };
             let from = header.idFrom as i32;
             if header.code == NM_CUSTOMDRAW && (from == ID_SOURCES || from == ID_VIDEO_LIST) {
-                let draw = unsafe { &*(lparam.0 as *const NMLVCUSTOMDRAW) };
+                let draw = unsafe { &mut *(lparam.0 as *mut NMLVCUSTOMDRAW) };
                 let result = with_state(|s| s.custom_draw(draw)).unwrap_or(CDRF_DODEFAULT);
                 return LRESULT(result);
             }
@@ -3162,6 +3440,7 @@ unsafe extern "system" fn settings_proc(
                 state.fonts.delete();
                 unsafe {
                     let _ = DeleteObject(state.card_brush.into());
+                    let _ = DeleteObject(state.input_brush.into());
                     for icon in state.icons {
                         let _ = DestroyIcon(icon);
                     }

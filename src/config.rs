@@ -30,6 +30,8 @@ pub struct Config {
     pub start_with_windows: bool,
     /// Look for a new release on GitHub once a day.
     pub check_updates: bool,
+    /// Appearance: "system" (follow Windows), "light" or "dark".
+    pub theme: String,
     pub video: VideoConfig,
     pub audio: AudioConfig,
 }
@@ -120,6 +122,7 @@ impl Default for Config {
             output_dir: default_output_dir(),
             start_with_windows: false,
             check_updates: true,
+            theme: "system".into(),
             video: VideoConfig::default(),
             audio: AudioConfig::default(),
         }
@@ -199,6 +202,9 @@ impl Config {
     /// Clamps out-of-range values instead of refusing to start.
     pub fn sanitize(&mut self) {
         self.buffer_seconds = self.buffer_seconds.clamp(MIN_BUFFER_SECS, MAX_BUFFER_SECS);
+        if !matches!(self.theme.as_str(), "system" | "light" | "dark") {
+            self.theme = "system".into();
+        }
         if self.hotkey.parse::<Hotkey>().is_err() {
             self.hotkey = DEFAULT_HOTKEY.into();
         }
