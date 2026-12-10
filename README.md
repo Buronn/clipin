@@ -1,8 +1,8 @@
-# Clipium
+# Clipin
 
 A lightweight, native instant replay recorder for Windows, written in Rust.
 
-Clipium keeps recording your screen in the background into an in-memory
+Clipin keeps recording your screen in the background into an in-memory
 buffer of already-encoded video. When you press a hotkey, it saves the last
 N seconds to an `.mp4` file. Everything uses Windows APIs directly (DXGI
 Desktop Duplication / Windows Graphics Capture, Direct3D 11, Media
@@ -39,17 +39,17 @@ Foundation, WASAPI): no `ffmpeg.exe`, no external processes.
 cargo build --release
 ```
 
-The executable is `target\release\clipium.exe` (about 1 MB, no runtime
+The executable is `target\release\clipin.exe` (about 1 MB, no runtime
 dependencies besides Windows).
 
 ## Usage
 
-Run `clipium.exe`. It starts recording and adds a red dot icon to the
+Run `clipin.exe`. It starts recording and adds a red dot icon to the
 notification area.
 
 - Press the hotkey (`Alt+F10` by default) to save the last N seconds.
 - Right-click the tray icon for: Save clip, Open clips folder, Settings, Exit.
-- Left-click the tray icon (or launch `clipium.exe` again) to open Settings.
+- Left-click the tray icon (or launch `clipin.exe` again) to open Settings.
 
 Clips are saved to `%USERPROFILE%\Videos\Clips` by default, named
 `Clip_YYYY-MM-DD_HH-MM-SS.mp4`.
@@ -68,13 +68,13 @@ Regular players play track 1 (the mix); editors show all of them.
 
 | Method | Notes |
 |---|---|
-| Desktop Duplication (default) | No border. Monitors only. The cursor is drawn by Clipium. |
-| Windows Graphics Capture | Windows 10 always draws a yellow border around the captured monitor (Windows 11 lets Clipium hide it). |
+| Desktop Duplication (default) | No border. Monitors only. The cursor is drawn by Clipin. |
+| Windows Graphics Capture | Windows 10 always draws a yellow border around the captured monitor (Windows 11 lets Clipin hide it). |
 
 ## Configuration
 
-Settings live in `%APPDATA%\Clipium\config.toml` and can also be edited by
-hand (restart Clipium afterwards). Example:
+Settings live in `%APPDATA%\Clipin\config.toml` and can also be edited by
+hand (restart Clipin afterwards). Example:
 
 ```toml
 buffer_seconds = 30
@@ -103,20 +103,20 @@ name = "Default microphone"
 volume = 100
 ```
 
-The log is written to `%LOCALAPPDATA%\Clipium\clipium.log`.
+The log is written to `%LOCALAPPDATA%\Clipin\clipin.log`.
 
 ## Command line
 
 These commands are meant for testing and troubleshooting:
 
 ```text
-clipium --test-clip [seconds]  Record for the given time, save a clip, print CPU/RAM usage
-clipium --probe <file.mp4>     Decode a clip with Media Foundation and print its streams
-clipium --list-devices         List monitors and microphones (with their ids)
+clipin --test-clip [seconds]  Record for the given time, save a clip, print CPU/RAM usage
+clipin --probe <file.mp4>     Decode a clip with Media Foundation and print its streams
+clipin --list-devices         List monitors and microphones (with their ids)
 ```
 
 Release builds are GUI applications; from PowerShell, pipe the output
-(`clipium --list-devices | Out-Host`) so the prompt waits for it.
+(`clipin --list-devices | Out-Host`) so the prompt waits for it.
 
 ## Resource usage
 

@@ -81,7 +81,7 @@ pub fn error_box(owner: Option<HWND>, text: &str) {
         MessageBoxW(
             owner,
             &HSTRING::from(text),
-            w!("Clipium"),
+            w!("Clipin"),
             MB_OK | MB_ICONERROR,
         );
     }
@@ -92,7 +92,7 @@ pub fn warning_box(owner: Option<HWND>, text: &str) {
         MessageBoxW(
             owner,
             &HSTRING::from(text),
-            w!("Clipium"),
+            w!("Clipin"),
             MB_OK | MB_ICONWARNING,
         );
     }

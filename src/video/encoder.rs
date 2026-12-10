@@ -67,6 +67,8 @@ pub struct H264Encoder {
     output_buffer_size: u32,
     pub name: String,
     pub dropped_inputs: u64,
+    pub need_input_events: u64,
+    pub output_events: u64,
 }
 
 impl H264Encoder {
@@ -100,6 +102,8 @@ impl H264Encoder {
                         output_buffer_size,
                         name,
                         dropped_inputs: 0,
+                        need_input_events: 0,
+                        output_events: 0,
                     });
                 }
                 Err(e) => {
@@ -258,7 +262,9 @@ impl H264Encoder {
                     let kind = unsafe { event.GetType() }.context("IMFMediaEvent::GetType")?;
                     if kind == METransformNeedInput.0 as u32 {
                         self.need_input += 1;
+                        self.need_input_events += 1;
                     } else if kind == METransformHaveOutput.0 as u32 {
+                        self.output_events += 1;
                         self.collect_output(output)?;
                     } else if kind == METransformDrainComplete.0 as u32 {
                         // Nothing to do: draining only happens on shutdown.

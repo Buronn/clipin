@@ -1,4 +1,4 @@
-//! `clipium --probe <file>`: decodes every stream of an MP4 with Media
+//! `clipin --probe <file>`: decodes every stream of an MP4 with Media
 //! Foundation and prints a summary. Used to validate written clips.
 
 use std::path::Path;

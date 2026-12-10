@@ -118,12 +118,17 @@ impl DxgiCapture {
             return Ok(Acquired::NoChange);
         };
 
-        let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        // Poll instead of passing the timeout: AcquireNextFrame holds the
+        // multithread-protected device lock while it waits, which would
+        // block the hardware encoder that shares the device.
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
-        match unsafe { duplication.AcquireNextFrame(timeout_ms, &mut info, &mut resource) } {
+        match unsafe { duplication.AcquireNextFrame(0, &mut info, &mut resource) } {
             Ok(()) => {}
-            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(Acquired::NoChange),
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                std::thread::sleep(timeout);
+                return Ok(Acquired::NoChange);
+            }
             Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
                 self.try_recreate()?;
                 return Ok(Acquired::Reset);

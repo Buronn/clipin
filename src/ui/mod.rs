@@ -47,7 +47,7 @@ use crate::{autostart, log_error, log_info, log_warn};
 use icon::IconState;
 use tray::Tray;
 
-const CLASS_NAME: PCWSTR = w!("ClipiumMessageWindow");
+const CLASS_NAME: PCWSTR = w!("ClipinMessageWindow");
 
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
 const WM_APP_CLIP_SAVED: u32 = WM_APP + 2;
@@ -136,7 +136,7 @@ pub fn run(config: Config, config_path: PathBuf) -> Result<()> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS_NAME,
-            w!("Clipium"),
+            w!("Clipin"),
             WS_OVERLAPPED,
             0,
             0,
@@ -205,7 +205,7 @@ pub fn run(config: Config, config_path: PathBuf) -> Result<()> {
             engine.stop();
         }
     }
-    log_info!("Clipium exited");
+    log_info!("Clipin exited");
     Ok(())
 }
 
@@ -216,7 +216,7 @@ impl App {
             Err(e) => {
                 log_error!("cannot start recording: {e:#}");
                 self.tray
-                    .notify("Clipium cannot record", &format!("{e:#}"), true);
+                    .notify("Clipin cannot record", &format!("{e:#}"), true);
             }
         }
     }
@@ -339,7 +339,7 @@ impl App {
             },
         };
         let tooltip = format!(
-            "Clipium - last {} s\n{line}\n{hotkey} saves a clip",
+            "Clipin - last {} s\n{line}\n{hotkey} saves a clip",
             self.config.buffer_seconds
         );
         self.tray.update(&tooltip, state);

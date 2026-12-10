@@ -8,7 +8,7 @@ use windows::Win32::System::Registry::{
 use windows::core::w;
 
 const RUN_KEY: windows::core::PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const VALUE_NAME: windows::core::PCWSTR = w!("Clipium");
+const VALUE_NAME: windows::core::PCWSTR = w!("Clipin");
 
 fn command_line() -> Result<String> {
     let exe = std::env::current_exe().context("cannot locate the executable")?;

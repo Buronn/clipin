@@ -1,4 +1,4 @@
-//! User configuration stored as TOML in %APPDATA%\Clipium\config.toml.
+//! User configuration stored as TOML in %APPDATA%\Clipin\config.toml.
 
 use std::path::{Path, PathBuf};
 
@@ -147,7 +147,7 @@ impl Config {
         }
         let body = toml::to_string_pretty(self).context("cannot serialize the configuration")?;
         let text = format!(
-            "# Clipium configuration. Edit from the tray menu (Settings) or by hand.\n\n{body}"
+            "# Clipin configuration. Edit from the tray menu (Settings) or by hand.\n\n{body}"
         );
         std::fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))
     }
@@ -226,20 +226,20 @@ impl Config {
     }
 }
 
-/// %APPDATA%\Clipium
+/// %APPDATA%\Clipin
 pub fn app_data_dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("Clipium")
+        .join("Clipin")
 }
 
-/// %LOCALAPPDATA%\Clipium (logs)
+/// %LOCALAPPDATA%\Clipin (logs)
 pub fn local_data_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(app_data_dir)
-        .join("Clipium")
+        .join("Clipin")
 }
 
 /// The user's Videos folder (honors relocation) plus "Clips".

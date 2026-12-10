@@ -1,6 +1,6 @@
 //! Shared timeline for audio and video.
 //!
-//! All timestamps in Clipium are in 100 ns units derived from
+//! All timestamps in Clipin are in 100 ns units derived from
 //! QueryPerformanceCounter. This is the same clock WASAPI uses for its QPC
 //! positions and Windows Graphics Capture uses for SystemRelativeTime, so
 //! audio and video can be synchronized without any conversion.

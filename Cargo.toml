@@ -1,10 +1,10 @@
 [package]
-name = "clipium"
+name = "clipin"
 version = "0.1.0"
 edition = "2024"
 description = "Lightweight native instant replay recorder for Windows"
 license = "MIT"
-repository = "https://github.com/Buronn/clipium"
+repository = "https://github.com/Buronn/clipin"
 publish = false
 
 [dependencies]

@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 
 use crate::buffer::{Packet, ReplayBuffer, VideoParams};
 use crate::capture::dxgi::DxgiCapture;
@@ -38,6 +37,9 @@ pub struct VideoSettings {
     pub capture_cursor: bool,
     pub keyframe_interval_secs: u32,
 }
+
+/// Longest wait between two checks of the encoder event queue.
+const WAIT_SLICE: Duration = Duration::from_millis(4);
 
 enum SessionEnd {
     Stopped,
@@ -177,35 +179,52 @@ fn session(
     let tick_pts = |n: i64| start_clock + n * TICKS_PER_SECOND / fps;
 
     let mut tick: i64 = 1;
-    let mut current: Option<ID3D11Texture2D> = None;
+    // Whether the capture texture holds at least one frame.
+    let mut has_frame = false;
     let mut encoded: Vec<EncodedFrame> = Vec::new();
     let mut parameter_sets: (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
     let mut last_pts = i64::MIN;
     let mut warned_reorder = false;
 
     while !stop.load(Ordering::SeqCst) {
+        // Wait for the next tick in short slices, servicing the encoder in
+        // between: an asynchronous encoder asks for input and hands out
+        // output at its own pace, and only polling it once per tick would
+        // cap it at exactly one frame per tick, leaving no room to catch up.
         let deadline = tick_instant(tick);
-        let timeout = deadline.saturating_duration_since(Instant::now());
-        match source.acquire(timeout)? {
-            Acquired::NewFrame => {
-                current = Some(converter.convert(source.texture())?);
-                status.frames_captured.fetch_add(1, Ordering::Relaxed);
+        let mut captured = false;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
             }
-            Acquired::NoChange => {}
-            Acquired::Reset => {
-                if source.size() != input_size {
-                    return Ok(SessionEnd::Restart);
+            let slice = (deadline - now).min(WAIT_SLICE);
+            if captured {
+                std::thread::sleep(slice);
+            } else {
+                match source.acquire(slice)? {
+                    Acquired::NewFrame => {
+                        has_frame = true;
+                        status.frames_captured.fetch_add(1, Ordering::Relaxed);
+                        captured = true;
+                    }
+                    Acquired::NoChange => {}
+                    Acquired::Reset => {
+                        if source.size() != input_size {
+                            return Ok(SessionEnd::Restart);
+                        }
+                    }
                 }
             }
+            encoder.pump(&mut encoded)?;
         }
 
-        let now = Instant::now();
-        if now < deadline {
-            std::thread::sleep(deadline - now);
-        }
-
-        if let Some(texture) = &current {
-            encoder.encode(texture, tick_pts(tick), frame_ticks, &mut encoded)?;
+        if has_frame {
+            // Convert into a fresh pool texture every tick, even when the
+            // screen did not change: resubmitting the same surface makes
+            // the encoder wait for its previous use and halves throughput.
+            let texture = converter.convert(source.texture())?;
+            encoder.encode(&texture, tick_pts(tick), frame_ticks, &mut encoded)?;
         } else {
             encoder.pump(&mut encoded)?;
         }
@@ -253,7 +272,12 @@ fn session(
     }
 
     if encoder.dropped_inputs > 0 {
-        log_warn!("encoder dropped {} input frames", encoder.dropped_inputs);
+        log_warn!(
+            "encoder dropped {} input frames (need-input events {}, output events {})",
+            encoder.dropped_inputs,
+            encoder.need_input_events,
+            encoder.output_events
+        );
     }
     drop(encoder);
     unsafe { gpu.context.Flush() };

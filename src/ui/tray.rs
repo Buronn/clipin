@@ -32,7 +32,7 @@ impl Tray {
             recording_icon: icon::create(size, IconState::Recording),
             error_icon: icon::create(size, IconState::Error),
             state: IconState::Recording,
-            tooltip: "Clipium".into(),
+            tooltip: "Clipin".into(),
         }
     }
 

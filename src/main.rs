@@ -1,4 +1,4 @@
-//! Clipium: lightweight instant replay for Windows.
+//! Clipin: lightweight instant replay for Windows.
 
 // Release builds are GUI applications (no console window at startup).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -41,9 +41,9 @@ use mf::ComGuard;
 use stats::ProcessSampler;
 
 const USAGE: &str = "\
-Usage: clipium [command]
+Usage: clipin [command]
 
-Without a command Clipium runs in the system tray.
+Without a command Clipin runs in the system tray.
 
 Commands:
   --test-clip [seconds]  Record for the given time (default 10), save a clip and exit
@@ -61,7 +61,7 @@ fn main() -> ExitCode {
     let console = !args.is_empty()
         && (cfg!(debug_assertions) || unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok());
     logger::init(
-        &config::local_data_dir().join("clipium.log"),
+        &config::local_data_dir().join("clipin.log"),
         console || cfg!(debug_assertions),
     );
 
@@ -99,7 +99,7 @@ fn main() -> ExitCode {
 fn run_tray() -> Result<()> {
     // One instance per user session; a second launch opens the settings
     // of the running one instead.
-    let _mutex = unsafe { CreateMutexW(None, true, w!("Local\\Clipium.SingleInstance")) }
+    let _mutex = unsafe { CreateMutexW(None, true, w!("Local\\Clipin.SingleInstance")) }
         .context("CreateMutexW failed")?;
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         ui::signal_existing_instance();
@@ -121,7 +121,7 @@ fn run_tray() -> Result<()> {
         }
     };
     log_info!(
-        "Clipium {} starting, config {}",
+        "Clipin {} starting, config {}",
         env!("CARGO_PKG_VERSION"),
         path.display()
     );

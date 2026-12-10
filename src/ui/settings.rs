@@ -50,7 +50,7 @@ use crate::config::{self, Config, MicrophoneConfig};
 use crate::d3d;
 use crate::hotkey::{self, Hotkey};
 
-const CLASS_NAME: PCWSTR = w!("ClipiumSettings");
+const CLASS_NAME: PCWSTR = w!("ClipinSettings");
 const TBM_GETPOS: u32 = 0x0400;
 
 const ID_BROWSE: i32 = 100;
@@ -206,7 +206,7 @@ pub fn open(input: Input) -> Result<()> {
         CreateWindowExW(
             ex_style,
             CLASS_NAME,
-            w!("Clipium Settings"),
+            w!("Clipin Settings"),
             style,
             x.max(0),
             y.max(0),
