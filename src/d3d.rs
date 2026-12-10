@@ -124,6 +124,14 @@ pub fn find_monitor(name: &str) -> Result<MonitorTarget> {
         .ok_or_else(|| anyhow!("no monitor attached to a hardware adapter was found"))
 }
 
+/// Finds the monitor with the given handle.
+pub fn find_monitor_by_handle(hmonitor: HMONITOR) -> Result<MonitorTarget> {
+    list_monitors()?
+        .into_iter()
+        .find(|m| m.hmonitor == hmonitor)
+        .ok_or_else(|| anyhow!("the window's monitor is not attached to a hardware adapter"))
+}
+
 /// Creates a hardware D3D11 device on `adapter`.
 ///
 /// BGRA support is required by Windows Graphics Capture; video support is

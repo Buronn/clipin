@@ -22,8 +22,8 @@ use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FO
 use windows::Win32::System::Com::{CLSCTX_ALL, CoTaskMemFree};
 use windows::core::HSTRING;
 
-use super::devices;
 use super::{CHANNELS, SAMPLE_RATE};
+use super::{app, devices};
 use crate::clock;
 use crate::mf::ComGuard;
 use crate::{log_info, log_warn};
@@ -46,19 +46,23 @@ pub enum SourceKind {
     System,
     /// A capture device; empty id means the default microphone.
     Microphone { id: String },
+    /// What one application plays, by executable name (e.g. "discord.exe").
+    Application { exe: String },
 }
 
 /// State shared between a capture thread and the mixer.
 pub struct SharedSource {
     pub name: String,
+    pub in_mix: bool,
     volume: AtomicU32,
     timeline: Mutex<Timeline>,
 }
 
 impl SharedSource {
-    pub fn new(name: String, volume: f32) -> Self {
+    pub fn new(name: String, volume: f32, in_mix: bool) -> Self {
         Self {
             name,
+            in_mix,
             volume: AtomicU32::new(volume.to_bits()),
             timeline: Mutex::new(Timeline::default()),
         }
@@ -193,6 +197,9 @@ fn open_device(kind: &SourceKind) -> Result<IMMDevice> {
             unsafe { devices::enumerator()?.GetDevice(&HSTRING::from(id.as_str())) }
                 .context("microphone not found")
         }
+        SourceKind::Application { .. } => {
+            anyhow::bail!("applications are not audio endpoints")
+        }
     }
 }
 
@@ -200,6 +207,7 @@ fn follows_default(kind: &SourceKind) -> bool {
     match kind {
         SourceKind::System => true,
         SourceKind::Microphone { id } => id.is_empty(),
+        SourceKind::Application { .. } => false,
     }
 }
 
@@ -260,6 +268,9 @@ impl Converter {
 }
 
 fn capture_session(kind: &SourceKind, shared: &SharedSource, stop: &AtomicBool) -> Result<()> {
+    if let SourceKind::Application { exe } = kind {
+        return app_session(exe, shared, stop);
+    }
     let device = open_device(kind)?;
     let device_id = devices::device_id(&device)?;
     let loopback = if *kind == SourceKind::System {
@@ -278,12 +289,27 @@ fn capture_session(kind: &SourceKind, shared: &SharedSource, stop: &AtomicBool) 
             (client, Some(converter))
         }
     };
-    run_stream(&client, kind, shared, stop, &device_id, converter.as_mut())
+    run_stream(
+        &client,
+        kind,
+        shared,
+        stop,
+        &device_id,
+        converter.as_mut(),
+        None,
+    )
 }
 
 fn init_converted(device: &IMMDevice, loopback: u32) -> Result<IAudioClient> {
     let client: IAudioClient =
         unsafe { device.Activate(CLSCTX_ALL, None) }.context("IAudioClient activation failed")?;
+    initialize_float(&client, loopback)?;
+    Ok(client)
+}
+
+/// Initializes a shared-mode client delivering 48 kHz stereo float,
+/// letting Windows convert from whatever the source produces.
+fn initialize_float(client: &IAudioClient, loopback: u32) -> Result<()> {
     let wanted = WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
         nChannels: CHANNELS as u16,
@@ -305,8 +331,27 @@ fn init_converted(device: &IMMDevice, loopback: u32) -> Result<IAudioClient> {
             None,
         )
     }
-    .context("IAudioClient::Initialize (48 kHz float) failed")?;
-    Ok(client)
+    .context("IAudioClient::Initialize (48 kHz float) failed")
+}
+
+/// Captures one application. The audio of its whole process tree is
+/// recorded, so multi-process apps (browsers, Discord) work from the root.
+fn app_session(exe: &str, shared: &SharedSource, stop: &AtomicBool) -> Result<()> {
+    let pid = *crate::process::root_processes(exe)
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("{exe} is not running"))?;
+    let client = app::activate(pid)?;
+    initialize_float(&client, AUDCLNT_STREAMFLAGS_LOOPBACK)?;
+    log_info!("audio '{}': capturing {exe} (pid {pid})", shared.name);
+    run_stream(
+        &client,
+        &SourceKind::Application { exe: exe.into() },
+        shared,
+        stop,
+        "",
+        None,
+        Some(pid),
+    )
 }
 
 fn init_mix_format(device: &IMMDevice, loopback: u32) -> Result<(IAudioClient, Converter)> {
@@ -360,6 +405,7 @@ fn run_stream(
     stop: &AtomicBool,
     device_id: &str,
     mut converter: Option<&mut Converter>,
+    app_pid: Option<u32>,
 ) -> Result<()> {
     let capture: IAudioCaptureClient =
         unsafe { client.GetService() }.context("IAudioCaptureClient unavailable")?;
@@ -397,8 +443,14 @@ fn run_stream(
                 };
                 unsafe { capture.ReleaseBuffer(frames) }.context("ReleaseBuffer failed")?;
 
-                // QPC position is the time of the first frame, in 100 ns units.
-                let index = clock::ticks_to_samples(qpc as i64, SAMPLE_RATE);
+                // QPC position is the time of the first frame, in 100 ns
+                // units. Fall back to "now" if the source gives none.
+                let ticks = if qpc != 0 {
+                    qpc as i64
+                } else {
+                    clock::now() - clock::samples_to_ticks(i64::from(frames), SAMPLE_RATE)
+                };
+                let index = clock::ticks_to_samples(ticks, SAMPLE_RATE);
                 match converter.as_deref_mut() {
                     Some(conv) => {
                         converted.clear();
@@ -409,6 +461,15 @@ fn run_stream(
                 }
             }
 
+            if let Some(pid) = app_pid
+                && Instant::now() >= next_default_check
+            {
+                next_default_check = Instant::now() + DEFAULT_CHECK_INTERVAL;
+                if !crate::process::is_running(pid) {
+                    log_info!("audio '{}': application closed", shared.name);
+                    return Ok(());
+                }
+            }
             if follows_default(kind) && Instant::now() >= next_default_check {
                 next_default_check = Instant::now() + DEFAULT_CHECK_INTERVAL;
                 let flow = if *kind == SourceKind::System {

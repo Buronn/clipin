@@ -44,6 +44,7 @@ impl VideoConverter {
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         input: (u32, u32),
+        crop: RECT,
         output: (u32, u32),
         fps: u32,
     ) -> Result<Self> {
@@ -73,12 +74,6 @@ impl VideoConverter {
         let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0) }
             .context("CreateVideoProcessor failed")?;
 
-        let source_rect = RECT {
-            left: 0,
-            top: 0,
-            right: input.0 as i32,
-            bottom: input.1 as i32,
-        };
         let dest_rect = RECT {
             left: 0,
             top: 0,
@@ -92,12 +87,7 @@ impl VideoConverter {
                 D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             );
             video_context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
-            video_context.VideoProcessorSetStreamSourceRect(
-                &processor,
-                0,
-                true,
-                Some(&source_rect),
-            );
+            video_context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&crop));
             video_context.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&dest_rect));
             video_context.VideoProcessorSetOutputTargetRect(&processor, true, Some(&dest_rect));
         }
@@ -161,6 +151,19 @@ impl VideoConverter {
             outputs,
             next_output: 0,
         })
+    }
+
+    /// Changes the part of the input that is converted. The size must not
+    /// change: the output keeps its dimensions.
+    pub fn set_crop(&self, crop: RECT) {
+        unsafe {
+            self.video_context.VideoProcessorSetStreamSourceRect(
+                &self.processor,
+                0,
+                true,
+                Some(&crop),
+            );
+        }
     }
 
     /// Converts `input` into the next NV12 texture of the pool and returns it.
@@ -240,6 +243,16 @@ fn create_nv12_texture(device: &ID3D11Device, width: u32, height: u32) -> Result
     unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
         .with_context(|| format!("cannot create NV12 texture {width}x{height}"))?;
     texture.context("CreateTexture2D returned no texture")
+}
+
+/// A rectangle covering a whole texture of `size`.
+pub fn full_rect(size: (u32, u32)) -> RECT {
+    RECT {
+        left: 0,
+        top: 0,
+        right: size.0 as i32,
+        bottom: size.1 as i32,
+    }
 }
 
 /// Output size for a capture of `input` scaled to at most `max_height`

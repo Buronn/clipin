@@ -15,12 +15,16 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 
 use crate::buffer::{Packet, ReplayBuffer, VideoParams};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+
 use crate::capture::dxgi::DxgiCapture;
-use crate::capture::wgc::{WgcCapture, WgcOptions};
-use crate::capture::{Acquired, Backend, CaptureSource};
+use crate::capture::wgc::{WgcCapture, WgcOptions, WgcTarget};
+use crate::capture::{self, Acquired, Backend, CaptureSource};
 use crate::clock::{self, TICKS_PER_SECOND};
 use crate::engine::Status;
 use crate::mf::{ComGuard, MfGuard};
+use crate::process;
 use crate::{d3d, log_error, log_info, log_warn};
 use convert::VideoConverter;
 use encoder::{EncodedFrame, EncoderConfig, H264Encoder};
@@ -29,6 +33,8 @@ use encoder::{EncodedFrame, EncoderConfig, H264Encoder};
 pub struct VideoSettings {
     /// GDI device name of the monitor; empty for the primary monitor.
     pub monitor: String,
+    /// Executable whose main window is recorded instead of the monitor.
+    pub window_app: Option<String>,
     pub backend: Backend,
     pub fps: u32,
     pub bitrate: u32,
@@ -40,6 +46,8 @@ pub struct VideoSettings {
 
 /// Longest wait between two checks of the encoder event queue.
 const WAIT_SLICE: Duration = Duration::from_millis(4);
+/// How often a captured window is checked for moves, resizes and closing.
+const WATCH_INTERVAL: Duration = Duration::from_millis(500);
 
 enum SessionEnd {
     Stopped,
@@ -98,15 +106,38 @@ fn session(
     stop: &AtomicBool,
     status: &Status,
 ) -> Result<SessionEnd> {
-    let target = d3d::find_monitor(&settings.monitor)?;
+    // Window capture follows an application by executable name. While its
+    // window is missing (not started yet, minimized) the monitor is
+    // recorded, and the session restarts as soon as the window shows up.
+    let window = settings.window_app.as_deref().and_then(|exe| {
+        let hwnd = process::find_window(exe)?;
+        let rect = capture::window_client_rect(hwnd)?;
+        Some((hwnd, rect))
+    });
+    if let Some(exe) = &settings.window_app
+        && window.is_none()
+    {
+        log_info!("no window of {exe} yet: recording the monitor meanwhile");
+    }
+    let target = match window {
+        Some((hwnd, _)) => d3d::find_monitor_by_handle(unsafe {
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        })?,
+        None => d3d::find_monitor(&settings.monitor)?,
+    };
     let gpu = d3d::create_device(&target.adapter)?;
 
+    let monitor_size = (target.width, target.height);
     let mut source: Box<dyn CaptureSource> = match settings.backend {
         Backend::Wgc => {
+            let wgc_target = match window {
+                Some((hwnd, _)) => WgcTarget::Window(hwnd),
+                None => WgcTarget::Monitor(target.hmonitor),
+            };
             let capture = WgcCapture::new(
                 &gpu.device,
                 &gpu.context,
-                target.hmonitor,
+                wgc_target,
                 &WgcOptions {
                     capture_cursor: settings.capture_cursor,
                     hide_border: true,
@@ -126,14 +157,28 @@ fn session(
     };
 
     let input_size = source.size();
-    let output_size = convert::scaled_size(input_size, settings.max_height);
+    // Desktop Duplication always captures the whole monitor: a window is
+    // cropped out of it (no border, but overlapping windows show through).
+    let crop_window = window.filter(|_| settings.backend == Backend::Dxgi);
+    let mut crop = match crop_window {
+        Some((_, rect)) => capture::clip_to_monitor(rect, target.origin, monitor_size)
+            .unwrap_or_else(|| convert::full_rect(input_size)),
+        None => convert::full_rect(input_size),
+    };
+    let crop_size = (
+        (crop.right - crop.left) as u32,
+        (crop.bottom - crop.top) as u32,
+    );
+    let output_size = convert::scaled_size(crop_size, settings.max_height);
     let mut converter = VideoConverter::new(
         &gpu.device,
         &gpu.context,
         input_size,
+        crop,
         output_size,
         settings.fps,
     )?;
+    let mut next_watch = Instant::now() + WATCH_INTERVAL;
     let mut encoder = H264Encoder::new(
         &gpu.device,
         &EncoderConfig {
@@ -145,13 +190,18 @@ fn session(
         },
     )?;
 
+    let what = match (window, &settings.window_app) {
+        (Some((hwnd, _)), Some(exe)) => {
+            format!("window of {exe} ({})", process::window_title(hwnd))
+        }
+        _ => target.label(),
+    };
     log_info!(
-        "video: {} on {} via {}, {}x{} -> {}x{} @ {} fps, {:.1} Mbps",
-        target.label(),
+        "video: {what} on {} via {}, {}x{} -> {}x{} @ {} fps, {:.1} Mbps",
         target.adapter_name,
         settings.backend,
-        input_size.0,
-        input_size.1,
+        crop_size.0,
+        crop_size.1,
         output_size.0,
         output_size.1,
         settings.fps,
@@ -257,6 +307,53 @@ fn session(
                 data: unit.avcc.into(),
             });
             status.frames_encoded.fetch_add(1, Ordering::Relaxed);
+        }
+
+        if Instant::now() >= next_watch {
+            next_watch = Instant::now() + WATCH_INTERVAL;
+            if let Some(exe) = &settings.window_app {
+                match window {
+                    // Waiting for the application's window to appear.
+                    None => {
+                        if process::find_window(exe)
+                            .and_then(capture::window_client_rect)
+                            .is_some()
+                        {
+                            log_info!("window of {exe} found");
+                            return Ok(SessionEnd::Restart);
+                        }
+                    }
+                    Some((hwnd, _)) => {
+                        if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+                            log_info!("window of {exe} closed");
+                            return Ok(SessionEnd::Restart);
+                        }
+                    }
+                }
+            }
+            // Follow a cropped window around the monitor; a new size or
+            // another monitor needs a new pipeline.
+            if let Some((hwnd, _)) = crop_window
+                && let Some(rect) = capture::window_client_rect(hwnd)
+            {
+                let on_monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+                match capture::clip_to_monitor(rect, target.origin, monitor_size) {
+                    Some(moved) if on_monitor == target.hmonitor => {
+                        let size = (
+                            (moved.right - moved.left) as u32,
+                            (moved.bottom - moved.top) as u32,
+                        );
+                        if size != crop_size {
+                            return Ok(SessionEnd::Restart);
+                        }
+                        if moved != crop {
+                            crop = moved;
+                            converter.set_crop(crop);
+                        }
+                    }
+                    _ => return Ok(SessionEnd::Restart),
+                }
+            }
         }
 
         // Next tick; skip ticks we are already late for instead of bursting.

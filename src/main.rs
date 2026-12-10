@@ -16,6 +16,7 @@ mod logger;
 mod mf;
 mod mp4;
 mod probe;
+mod process;
 mod stats;
 mod ui;
 mod video;

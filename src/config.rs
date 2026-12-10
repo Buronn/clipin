@@ -37,6 +37,9 @@ pub struct Config {
 pub struct VideoConfig {
     /// GDI device name such as "\\.\DISPLAY2"; empty for the primary monitor.
     pub monitor: String,
+    /// Executable (e.g. "game.exe") whose window is recorded instead of the
+    /// monitor; empty records the whole monitor.
+    pub window_app: String,
     /// "dxgi" (Desktop Duplication, no border) or "wgc" (Windows Graphics Capture).
     pub capture_method: String,
     pub fps: u32,
@@ -56,6 +59,9 @@ pub struct AudioConfig {
     /// Volume in percent (0-200).
     pub system_volume: u32,
     pub microphones: Vec<MicrophoneConfig>,
+    /// Applications recorded on their own (what they play), each one a
+    /// separate source and, with `separate_tracks`, a separate track.
+    pub applications: Vec<ApplicationConfig>,
     /// With several sources: also store each source in its own track.
     pub separate_tracks: bool,
     /// AAC bitrate: 96, 128, 160 or 192.
@@ -69,6 +75,39 @@ pub struct MicrophoneConfig {
     pub id: String,
     pub name: String,
     pub volume: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApplicationConfig {
+    /// Executable name, e.g. "discord.exe".
+    pub exe: String,
+    /// Track name; defaults to the executable name.
+    pub name: String,
+    pub volume: u32,
+}
+
+impl Default for ApplicationConfig {
+    fn default() -> Self {
+        Self {
+            exe: String::new(),
+            name: String::new(),
+            volume: 100,
+        }
+    }
+}
+
+impl ApplicationConfig {
+    pub fn display_name(&self) -> String {
+        if !self.name.trim().is_empty() {
+            return self.name.trim().to_string();
+        }
+        let exe = self.exe.trim();
+        exe.strip_suffix(".exe")
+            .or_else(|| exe.strip_suffix(".EXE"))
+            .unwrap_or(exe)
+            .to_string()
+    }
 }
 
 impl Default for Config {
@@ -88,6 +127,7 @@ impl Default for VideoConfig {
     fn default() -> Self {
         Self {
             monitor: String::new(),
+            window_app: String::new(),
             capture_method: "dxgi".into(),
             fps: 60,
             bitrate_mbps: 20,
@@ -104,6 +144,7 @@ impl Default for AudioConfig {
             system_audio: true,
             system_volume: 100,
             microphones: Vec::new(),
+            applications: Vec::new(),
             separate_tracks: true,
             bitrate_kbps: 160,
         }
@@ -176,6 +217,11 @@ impl Config {
         for mic in &mut a.microphones {
             mic.volume = mic.volume.min(200);
         }
+        a.applications.retain(|app| !app.exe.trim().is_empty());
+        for app in &mut a.applications {
+            app.exe = app.exe.trim().to_string();
+            app.volume = app.volume.min(200);
+        }
         a.bitrate_kbps = crate::audio::aac::nearest_bitrate(a.bitrate_kbps * 1000) / 1000;
     }
 
@@ -192,6 +238,7 @@ impl Config {
                 kind: SourceKind::System,
                 name: "System audio".into(),
                 volume: self.audio.system_volume as f32 / 100.0,
+                in_mix: true,
             });
         }
         for mic in &self.audio.microphones {
@@ -203,6 +250,17 @@ impl Config {
                     mic.name.clone()
                 },
                 volume: mic.volume as f32 / 100.0,
+                in_mix: true,
+            });
+        }
+        for app in &self.audio.applications {
+            sources.push(SourceSettings {
+                kind: SourceKind::Application {
+                    exe: app.exe.clone(),
+                },
+                name: app.display_name(),
+                volume: app.volume as f32 / 100.0,
+                in_mix: !self.audio.system_audio,
             });
         }
 
@@ -210,6 +268,8 @@ impl Config {
             buffer_secs: self.buffer_seconds,
             video: VideoSettings {
                 monitor: self.video.monitor.clone(),
+                window_app: Some(self.video.window_app.trim().to_string())
+                    .filter(|exe| !exe.is_empty()),
                 backend: self.video.capture_method.parse().unwrap_or(Backend::Dxgi),
                 fps: self.video.fps,
                 bitrate: self.video.bitrate_mbps * 1_000_000,
@@ -219,7 +279,9 @@ impl Config {
             },
             audio: AudioSettings {
                 sources,
-                separate_tracks: self.audio.separate_tracks,
+                // Applications left out of the mix only exist as their own tracks.
+                separate_tracks: self.audio.separate_tracks
+                    || (self.audio.system_audio && !self.audio.applications.is_empty()),
                 bitrate: self.audio.bitrate_kbps * 1000,
             },
         }

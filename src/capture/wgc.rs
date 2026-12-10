@@ -11,6 +11,7 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::HMONITOR;
@@ -25,6 +26,12 @@ use crate::d3d;
 
 const PIXEL_FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const POOL_BUFFERS: i32 = 2;
+
+#[derive(Clone, Copy)]
+pub enum WgcTarget {
+    Monitor(HMONITOR),
+    Window(HWND),
+}
 
 pub struct WgcOptions {
     pub capture_cursor: bool,
@@ -54,7 +61,7 @@ impl WgcCapture {
     pub fn new(
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
-        hmonitor: HMONITOR,
+        target: WgcTarget,
         options: &WgcOptions,
     ) -> Result<Self> {
         if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
@@ -63,8 +70,12 @@ impl WgcCapture {
 
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
             .context("cannot get IGraphicsCaptureItemInterop")?;
-        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(hmonitor) }
-            .context("GraphicsCaptureItem::CreateForMonitor failed")?;
+        let item: GraphicsCaptureItem = match target {
+            WgcTarget::Monitor(hmonitor) => unsafe { interop.CreateForMonitor(hmonitor) }
+                .context("GraphicsCaptureItem::CreateForMonitor failed")?,
+            WgcTarget::Window(hwnd) => unsafe { interop.CreateForWindow(hwnd) }
+                .context("GraphicsCaptureItem::CreateForWindow failed")?,
+        };
         let pool_size = item.Size().context("GraphicsCaptureItem::Size failed")?;
 
         let dxgi_device: IDXGIDevice = device.cast().context("device is not an IDXGIDevice")?;
@@ -119,7 +130,7 @@ impl WgcCapture {
 
         session.StartCapture().context("StartCapture failed")?;
 
-        Ok(Self {
+        let mut capture = Self {
             device: device.clone(),
             context: context.clone(),
             winrt_device,
@@ -133,7 +144,23 @@ impl WgcCapture {
             width,
             height,
             warnings,
-        })
+        };
+        capture.settle_size()?;
+        Ok(capture)
+    }
+
+    /// The item size is only an estimate (a window's first frame usually
+    /// differs by its invisible resize borders). Waits briefly for the first
+    /// frames so the reported size is the real one before the pipeline is
+    /// built around it.
+    fn settle_size(&mut self) -> Result<()> {
+        for _ in 0..3 {
+            match self.acquire(Duration::from_millis(250))? {
+                Acquired::Reset => continue,
+                Acquired::NewFrame | Acquired::NoChange => break,
+            }
+        }
+        Ok(())
     }
 
     /// Takes the newest pending frame, dropping older ones.

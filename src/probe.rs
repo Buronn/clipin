@@ -21,6 +21,9 @@ struct StreamReport {
     samples: u64,
     first: Option<i64>,
     last: i64,
+    audio: bool,
+    /// Highest absolute decoded sample (audio only).
+    peak: f32,
 }
 
 pub fn run(path: &Path) -> Result<()> {
@@ -75,6 +78,8 @@ pub fn run(path: &Path) -> Result<()> {
             samples: 0,
             first: None,
             last: 0,
+            audio: major == MFMediaType_Audio,
+            peak: 0.0,
         });
     }
 
@@ -104,6 +109,11 @@ pub fn run(path: &Path) -> Result<()> {
             report.samples += 1;
             report.first.get_or_insert(timestamp);
             report.last = timestamp;
+            if report.audio
+                && let Some(sample) = &sample
+            {
+                report.peak = report.peak.max(peak_of(sample)?);
+            }
         }
         if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
             finished[stream as usize] = true;
@@ -113,8 +123,17 @@ pub fn run(path: &Path) -> Result<()> {
     println!("{}", path.display());
     for (i, r) in reports.iter().enumerate() {
         let secs = |t: i64| t as f64 / TICKS_PER_SECOND as f64;
+        let level = if r.audio {
+            if r.peak > 0.0 {
+                format!(", peak {:.1} dBFS", 20.0 * r.peak.log10())
+            } else {
+                ", silent".to_string()
+            }
+        } else {
+            String::new()
+        };
         println!(
-            "  stream {i}: {:<32} decoded {:6} samples, {:.3}s .. {:.3}s",
+            "  stream {i}: {:<32} decoded {:6} samples, {:.3}s .. {:.3}s{level}",
             r.description,
             r.samples,
             secs(r.first.unwrap_or(0)),
@@ -132,4 +151,18 @@ fn codec_name(subtype: GUID) -> &'static str {
     } else {
         "unknown codec"
     }
+}
+
+/// Highest absolute value in a decoded float audio sample.
+fn peak_of(sample: &IMFSample) -> Result<f32> {
+    let buffer = unsafe { sample.ConvertToContiguousBuffer() }
+        .context("ConvertToContiguousBuffer failed")?;
+    let mut data = std::ptr::null_mut();
+    let mut len = 0u32;
+    unsafe { buffer.Lock(&mut data, None, Some(&mut len)) }
+        .context("IMFMediaBuffer::Lock failed")?;
+    let floats = unsafe { std::slice::from_raw_parts(data as *const f32, len as usize / 4) };
+    let peak = floats.iter().fold(0f32, |p, s| p.max(s.abs()));
+    unsafe { buffer.Unlock() }.context("IMFMediaBuffer::Unlock failed")?;
+    Ok(peak)
 }

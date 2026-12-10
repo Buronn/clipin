@@ -8,6 +8,7 @@
 //!   own track, for editing.
 
 pub mod aac;
+pub mod app;
 pub mod capture;
 pub mod devices;
 
@@ -38,6 +39,9 @@ pub struct SourceSettings {
     pub kind: SourceKind,
     pub name: String,
     pub volume: f32,
+    /// Whether the source is added to the mix track. Applications are left
+    /// out when system audio is recorded, which already contains them.
+    pub in_mix: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +96,11 @@ pub fn start(
     let mut handles = Vec::new();
     let mut shared = Vec::new();
     for source in &settings.sources {
-        let state = Arc::new(SharedSource::new(source.name.clone(), source.volume));
+        let state = Arc::new(SharedSource::new(
+            source.name.clone(),
+            source.volume,
+            source.in_mix,
+        ));
         shared.push(Arc::clone(&state));
         let kind = source.kind.clone();
         let stop = Arc::clone(&stop);
@@ -162,9 +170,9 @@ fn mixer(
             for (source, pcm) in sources.iter().zip(source_pcm.iter_mut()) {
                 source.take(next, FRAME, pcm);
                 let volume = source.volume();
-                for (m, s) in mix.iter_mut().zip(pcm.iter_mut()) {
-                    *s *= volume;
-                    *m += *s;
+                pcm.iter_mut().for_each(|s| *s *= volume);
+                if source.in_mix {
+                    mix.iter_mut().zip(pcm.iter()).for_each(|(m, s)| *m += *s);
                 }
             }
 
