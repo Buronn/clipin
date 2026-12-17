@@ -10,6 +10,8 @@ mod capture;
 mod clock;
 mod config;
 mod d3d;
+mod demux;
+mod edit;
 mod engine;
 mod hotkey;
 mod logger;
@@ -49,6 +51,9 @@ Without a command Clipin runs in the system tray.
 
 Commands:
   --test-clip [seconds]  Record for the given time (default 10), save a clip and exit
+  --edit [file.mp4]      Open a clip in the editor (the newest clip without a file)
+  --export <file> <mp4|m4a|mp3|wav> [start_s] [end_s] [tracks] [--merge]
+                         Cut and convert a clip without the editor
   --probe <file.mp4>     Decode a clip with Media Foundation and print its streams
   --list-devices         List monitors and microphones
   --list-windows         List windows that can be recorded and their executables
@@ -83,6 +88,8 @@ fn main() -> ExitCode {
             Some(path) => probe::run(&PathBuf::from(path)),
             None => Err(anyhow::anyhow!("--probe needs a file")),
         },
+        Some("--edit") => ui::editor::run_standalone(args.get(1).map(PathBuf::from)),
+        Some("--export") => edit::run_cli(&args[1..]),
         Some("--list-devices") => list_devices(),
         Some("--list-windows") => {
             list_windows();

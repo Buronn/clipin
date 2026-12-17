@@ -7,9 +7,10 @@ use anyhow::{Context, Result};
 use windows::Win32::Media::MediaFoundation::{
     IMFSample, MF_E_INVALIDSTREAMNUMBER, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
     MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ALL_STREAMS,
-    MF_SOURCE_READER_ANY_STREAM, MF_SOURCE_READERF_ENDOFSTREAM, MFAudioFormat_AAC,
-    MFAudioFormat_Float, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio,
-    MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_NV12,
+    MF_SOURCE_READER_ANY_STREAM, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
+    MF_SOURCE_READERF_ENDOFSTREAM, MFAudioFormat_AAC, MFAudioFormat_Float, MFCreateMediaType,
+    MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video, MFVideoFormat_H264,
+    MFVideoFormat_NV12,
 };
 use windows::core::{GUID, HSTRING};
 
@@ -24,6 +25,11 @@ struct StreamReport {
     audio: bool,
     /// Highest absolute decoded sample (audio only).
     peak: f32,
+    /// Mean luma of the first frame of every second (video only): shows
+    /// frames that decode to flat gray or black.
+    luma: Vec<u8>,
+    /// Decoder format changes seen while reading.
+    format_changes: u32,
 }
 
 pub fn run(path: &Path) -> Result<()> {
@@ -80,6 +86,8 @@ pub fn run(path: &Path) -> Result<()> {
             last: 0,
             audio: major == MFMediaType_Audio,
             peak: 0.0,
+            luma: Vec::new(),
+            format_changes: 0,
         });
     }
 
@@ -114,6 +122,15 @@ pub fn run(path: &Path) -> Result<()> {
             {
                 report.peak = report.peak.max(peak_of(sample)?);
             }
+            if !report.audio
+                && let Some(sample) = &sample
+                && timestamp >= report.luma.len() as i64 * TICKS_PER_SECOND
+            {
+                report.luma.push(mean_luma(sample)?);
+            }
+        }
+        if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+            report.format_changes += 1;
         }
         if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
             finished[stream as usize] = true;
@@ -130,7 +147,12 @@ pub fn run(path: &Path) -> Result<()> {
                 ", silent".to_string()
             }
         } else {
-            String::new()
+            let luma: Vec<String> = r.luma.iter().map(u8::to_string).collect();
+            format!(
+                ", {} format change(s), mean luma per second: {}",
+                r.format_changes,
+                luma.join(" ")
+            )
         };
         println!(
             "  stream {i}: {:<32} decoded {:6} samples, {:.3}s .. {:.3}s{level}",
@@ -165,4 +187,16 @@ fn peak_of(sample: &IMFSample) -> Result<f32> {
     let peak = floats.iter().fold(0f32, |p, s| p.max(s.abs()));
     unsafe { buffer.Unlock() }.context("IMFMediaBuffer::Unlock failed")?;
     Ok(peak)
+}
+
+/// Mean of the luma plane of a decoded NV12 frame (every 7th byte of the
+/// first two thirds of the buffer).
+fn mean_luma(sample: &IMFSample) -> Result<u8> {
+    let bytes = crate::mf::sample_bytes(sample)?;
+    let luma = &bytes[..bytes.len() * 2 / 3];
+    let (sum, count) = luma
+        .iter()
+        .step_by(7)
+        .fold((0u64, 0u64), |(s, n), &v| (s + u64::from(v), n + 1));
+    Ok((sum / count.max(1)) as u8)
 }

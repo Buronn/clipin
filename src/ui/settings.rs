@@ -159,38 +159,38 @@ const CAPTURE_METHODS: &[(&str, &str)] = &[
 
 // Colors. These are the light-theme values; `tone` gives the dark ones.
 // The palette is the one of Simple Matrix, so both apps look alike.
-const BACKGROUND: u32 = rgb(241, 243, 246);
+pub(super) const BACKGROUND: u32 = rgb(241, 243, 246);
 /// Cards, the sidebar and the footer.
-const CARD: u32 = rgb(255, 255, 255);
-const CARD_BORDER: u32 = rgb(222, 226, 233);
+pub(super) const CARD: u32 = rgb(255, 255, 255);
+pub(super) const CARD_BORDER: u32 = rgb(222, 226, 233);
 /// Buttons and other raised parts on a card.
-const ROW: u32 = rgb(247, 248, 250);
-const NAV_SELECTED: u32 = rgb(227, 236, 253);
-const NAV_HOVER: u32 = rgb(236, 239, 243);
-const BUTTON_PRESSED: u32 = rgb(226, 230, 237);
-const BUTTON_HOVER_BORDER: u32 = rgb(196, 202, 212);
-const ACCENT: u32 = rgb(37, 99, 235);
+pub(super) const ROW: u32 = rgb(247, 248, 250);
+pub(super) const NAV_SELECTED: u32 = rgb(227, 236, 253);
+pub(super) const NAV_HOVER: u32 = rgb(236, 239, 243);
+pub(super) const BUTTON_PRESSED: u32 = rgb(226, 230, 237);
+pub(super) const BUTTON_HOVER_BORDER: u32 = rgb(196, 202, 212);
+pub(super) const ACCENT: u32 = rgb(37, 99, 235);
 /// Text and icons on NAV_SELECTED.
-const ACCENT_TEXT: u32 = rgb(29, 78, 216);
-const TEXT: u32 = rgb(21, 24, 30);
-const TEXT_SECONDARY: u32 = rgb(89, 97, 112);
-const TOGGLE_OFF_BORDER: u32 = rgb(140, 148, 160);
-const TOGGLE_OFF_KNOB: u32 = rgb(100, 108, 122);
-const PREVIEW_BG: u32 = rgb(14, 16, 20);
-const PREVIEW_TEXT: u32 = rgb(220, 224, 230);
+pub(super) const ACCENT_TEXT: u32 = rgb(29, 78, 216);
+pub(super) const TEXT: u32 = rgb(21, 24, 30);
+pub(super) const TEXT_SECONDARY: u32 = rgb(89, 97, 112);
+pub(super) const TOGGLE_OFF_BORDER: u32 = rgb(140, 148, 160);
+pub(super) const TOGGLE_OFF_KNOB: u32 = rgb(100, 108, 122);
+pub(super) const PREVIEW_BG: u32 = rgb(14, 16, 20);
+pub(super) const PREVIEW_TEXT: u32 = rgb(220, 224, 230);
 const RECORDING: u32 = rgb(229, 57, 53);
 const IDLE_DOT: u32 = rgb(150, 156, 166);
 const WARNING: u32 = rgb(146, 96, 0);
 const WARNING_BG: u32 = rgb(254, 243, 199);
-const DANGER: u32 = rgb(192, 38, 38);
+pub(super) const DANGER: u32 = rgb(192, 38, 38);
 const DANGER_BG: u32 = rgb(254, 226, 226);
 const METER_TRACK: u32 = rgb(225, 229, 236);
-const METER_LOW: u32 = rgb(34, 165, 90);
+pub(super) const METER_LOW: u32 = rgb(34, 165, 90);
 const METER_HIGH: u32 = rgb(234, 179, 8);
 const METER_CLIP: u32 = rgb(220, 38, 38);
 /// Text on the accent color. Not pure white: that value is CARD, which
 /// `tone` turns dark.
-const ON_ACCENT: u32 = rgb(255, 255, 254);
+pub(super) const ON_ACCENT: u32 = rgb(255, 255, 254);
 
 /// Every light color that has its own dark counterpart (see `tone`).
 #[cfg(test)]
@@ -217,7 +217,7 @@ const TONED: [u32; 20] = [
     METER_LOW,
 ];
 
-const fn rgb(r: u8, g: u8, b: u8) -> u32 {
+pub(super) const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
 
@@ -230,10 +230,16 @@ thread_local! {
     static DARK: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Sets whether windows painted with `tone` are dark (the editor shares the
+/// palette of the settings window).
+pub(super) fn set_dark(dark: bool) {
+    DARK.with(|d| d.set(dark));
+}
+
 /// The color to paint for a light-theme color: itself in light mode, its
 /// dark counterpart in dark mode. Colors that look right on both (the
 /// preview, the recording dot) are returned unchanged.
-fn tone(color: u32) -> u32 {
+pub(super) fn tone(color: u32) -> u32 {
     if !DARK.with(Cell::get) {
         return color;
     }
@@ -3426,7 +3432,7 @@ impl Settings {
     }
 }
 
-fn fill(hdc: HDC, r: RECT, color: u32) {
+pub(super) fn fill(hdc: HDC, r: RECT, color: u32) {
     unsafe {
         let brush = CreateSolidBrush(COLORREF(tone(color)));
         FillRect(hdc, &r, brush);
@@ -3434,7 +3440,7 @@ fn fill(hdc: HDC, r: RECT, color: u32) {
     }
 }
 
-fn round_rect(hdc: HDC, r: RECT, radius: i32, color: u32, border: Option<u32>) {
+pub(super) fn round_rect(hdc: HDC, r: RECT, radius: i32, color: u32, border: Option<u32>) {
     unsafe {
         let brush = CreateSolidBrush(COLORREF(tone(color)));
         let pen: HGDIOBJ = match border {
@@ -3463,7 +3469,7 @@ fn round_rect(hdc: HDC, r: RECT, radius: i32, color: u32, border: Option<u32>) {
     }
 }
 
-fn ellipse(hdc: HDC, r: RECT, color: u32) {
+pub(super) fn ellipse(hdc: HDC, r: RECT, color: u32) {
     unsafe {
         let brush = CreateSolidBrush(COLORREF(tone(color)));
         let old_brush = SelectObject(hdc, brush.into());
@@ -3483,7 +3489,7 @@ fn text_units(text: &str) -> Option<Vec<u16>> {
     (!units.is_empty()).then_some(units)
 }
 
-fn draw_text(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32, right: bool) {
+pub(super) fn draw_text(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32, right: bool) {
     let Some(mut wide) = text_units(text) else {
         return;
     };
@@ -3502,7 +3508,7 @@ fn draw_text(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32, right: 
 }
 
 /// One line, centered both ways (button labels).
-fn draw_label(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32) {
+pub(super) fn draw_label(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32) {
     let Some(mut wide) = text_units(text) else {
         return;
     };
@@ -3553,7 +3559,7 @@ fn draw_centered(hdc: HDC, mut r: RECT, text: &str, font: HFONT, color: u32) {
     }
 }
 
-fn text_width(hdc: HDC, text: &str, font: HFONT) -> i32 {
+pub(super) fn text_width(hdc: HDC, text: &str, font: HFONT) -> i32 {
     let Some(mut wide) = text_units(text) else {
         return 0;
     };

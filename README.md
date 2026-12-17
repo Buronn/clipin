@@ -24,7 +24,12 @@ Foundation, WASAPI): no `ffmpeg.exe`, no external processes.
 - Configurable replay length, resolution (downscaling on the GPU), frame
   rate, bitrates, monitor and capture method.
 - Global hotkey (default `Alt+F10`), tray icon with menu, notification when a
-  clip is saved (click it to show the file).
+  clip is saved (click it to edit the clip).
+- Built-in clip editor, in the spirit of LosslessCut: frame-exact trimming
+  that re-encodes only the frames up to the next keyframe (at most about a
+  second) and copies the rest, a waveform per audio track, and export to
+  MP4 (video with the chosen tracks), M4A, MP3 or WAV, one file per track or
+  all tracks mixed into one.
 - Settings window in the style of the Windows 11 settings app (native
   Win32, no web runtime); settings are stored in a readable TOML file.
 - Capture page with everything in one place: a live preview of the chosen
@@ -63,12 +68,31 @@ Run `clipin.exe`. It starts recording and adds a red dot icon to the
 notification area.
 
 - Press the hotkey (`Alt+F10` by default) to save the last N seconds.
-- Right-click the tray icon for: Save clip, Open clips folder, Settings,
-  Check for updates, Exit.
+- Right-click the tray icon for: Save clip, Edit last clip, Open clips folder,
+  Settings, Check for updates, Exit.
 - Left-click the tray icon (or launch `clipin.exe` again) to open Settings.
+- Click the "Clip saved" notification to open the clip in the editor.
 
 Clips are saved to `%USERPROFILE%\Videos\Clips` by default, named
 `Clip_YYYY-MM-DD_HH-MM-SS.mp4`.
+
+### Editing a clip
+
+The editor plays the clip and shows a timeline with one waveform row per
+audio track. Set the start and end with `I` and `O` (or drag the handles),
+untick the tracks to leave out (`1`-`9`), pick a format and press Export
+(`Enter`). Exports are saved next to the clip (`Clip_..._cut.mp4`, or one
+audio file per track) and never replace it.
+
+- **MP4**: the video and the ticked tracks. The cut is exact to the frame:
+  only the frames from the start to the next keyframe are encoded again.
+- **M4A**: each ticked track, copied without re-encoding.
+- **MP3** (320 kbps) and **WAV**: each ticked track decoded and converted.
+- **Mix into one file** puts the ticked tracks in a single audio file.
+
+Other keys: `Space` play/pause, `Left`/`Right` one frame, `Shift` with an
+arrow one second, `M` next format, `Ctrl+O` open another clip, `Esc` close.
+The preview plays the first ticked track.
 
 ### Audio tracks
 
@@ -150,6 +174,9 @@ These commands are meant for testing and troubleshooting:
 ```text
 clipin --test-clip [seconds]  Record for the given time, save a clip, print CPU/RAM usage
 clipin --probe <file.mp4>     Decode a clip with Media Foundation and print its streams
+clipin --edit [file.mp4]      Open a clip (by default the newest one) in the editor
+clipin --export <file.mp4> <mp4|m4a|mp3|wav> [start_s] [end_s] [tracks] [--merge]
+                              Export part of a clip without the window
 clipin --list-devices         List monitors and microphones (with their ids)
 clipin --list-windows         List windows that can be recorded, with their executables
 clipin --check-update         Look for a newer release on GitHub

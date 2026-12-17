@@ -7,6 +7,7 @@
 //! while the state is borrowed.
 
 mod art;
+pub mod editor;
 mod icon;
 mod settings;
 mod theme;
@@ -82,6 +83,7 @@ const CMD_SETTINGS: u32 = 3;
 const CMD_EXIT: u32 = 4;
 const CMD_CHECK_UPDATE: u32 = 5;
 const CMD_INSTALL_UPDATE: u32 = 6;
+const CMD_EDIT: u32 = 7;
 
 enum UpdateEvent {
     Checked {
@@ -93,7 +95,7 @@ enum UpdateEvent {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BalloonAction {
-    RevealClip,
+    EditClip,
 }
 
 struct App {
@@ -197,6 +199,7 @@ pub fn run(config: Config, config_path: PathBuf) -> Result<()> {
     .context("cannot create the message window")?;
 
     settings::register_class(instance.into())?;
+    editor::register_class(instance.into())?;
 
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     theme::set_app_mode(theme::is_dark(&config.theme));
@@ -224,7 +227,7 @@ pub fn run(config: Config, config_path: PathBuf) -> Result<()> {
         available_update: None,
         update_tx,
         update_rx,
-        balloon: BalloonAction::RevealClip,
+        balloon: BalloonAction::EditClip,
     };
     app.start_engine();
     app.register_hotkey(true);
@@ -356,11 +359,11 @@ impl App {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    self.balloon = BalloonAction::RevealClip;
+                    self.balloon = BalloonAction::EditClip;
                     self.tray.notify(
                         "Clip saved",
                         &format!(
-                            "{name}\n{:.0} s, {:.1} MB. Click to show it.",
+                            "{name}\n{:.0} s, {:.1} MB. Click to edit it.",
                             clip.duration_secs,
                             clip.bytes as f64 / 1e6
                         ),
@@ -617,6 +620,28 @@ fn open_settings() {
     }
 }
 
+/// Opens a clip in the editor: `path`, or else the last saved clip, or else
+/// the newest clip in the output folder.
+fn open_editor(path: Option<PathBuf>) {
+    let Some((last, dir, theme_setting)) = with_app(|app| {
+        (
+            app.last_clip.clone(),
+            app.config.output_dir.clone(),
+            app.config.theme.clone(),
+        )
+    }) else {
+        return;
+    };
+    let Some(path) = path.or(last).or_else(|| editor::newest_clip(&dir)) else {
+        util::warning_box(None, "There are no clips to edit yet.");
+        return;
+    };
+    if let Err(e) = editor::open(&path, theme::is_dark(&theme_setting)) {
+        log_error!("cannot open the editor: {e:#}");
+        util::error_box(None, &format!("Cannot open the clip in the editor:\n{e:#}"));
+    }
+}
+
 fn show_menu(hwnd: HWND) {
     let Some((hotkey, status, recording, update, update_busy)) = with_app(|app| {
         (
@@ -642,6 +667,7 @@ fn show_menu(hwnd: HWND) {
             MF_STRING | MF_GRAYED
         };
         let _ = AppendMenuW(menu, save_flags, CMD_SAVE as usize, &save_label);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_EDIT as usize, w!("Edit last clip..."));
         let _ = AppendMenuW(
             menu,
             MF_STRING,
@@ -700,6 +726,7 @@ fn show_menu(hwnd: HWND) {
             }
         }
         CMD_SETTINGS => open_settings(),
+        CMD_EDIT => open_editor(None),
         CMD_CHECK_UPDATE => {
             with_app(|app| app.check_update(true));
         }
@@ -710,6 +737,7 @@ fn show_menu(hwnd: HWND) {
         }
         CMD_EXIT => {
             settings::close();
+            editor::close();
             let _ = unsafe { DestroyWindow(hwnd) };
         }
         _ => {}
@@ -742,8 +770,8 @@ unsafe extern "system" fn main_proc(
                 NIN_SELECT | NIN_KEYSELECT | WM_LBUTTONDBLCLK => deferred = Deferred::Settings,
                 NIN_BALLOONUSERCLICK => {
                     let action = with_app(|app| (app.balloon, app.last_clip.clone()));
-                    if let Some((BalloonAction::RevealClip, Some(path))) = action {
-                        util::reveal_file(&path);
+                    if let Some((BalloonAction::EditClip, Some(path))) = action {
+                        open_editor(Some(path));
                     }
                 }
                 _ => {}
@@ -790,6 +818,7 @@ unsafe extern "system" fn main_proc(
             match with_app(|app| app.on_update_event()) {
                 Some(true) => {
                     settings::close();
+                    editor::close();
                     let _ = unsafe { DestroyWindow(hwnd) };
                 }
                 Some(false) => {}

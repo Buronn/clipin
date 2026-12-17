@@ -7,6 +7,7 @@
 pub mod convert;
 pub mod encoder;
 pub mod h264;
+pub mod smartcut;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

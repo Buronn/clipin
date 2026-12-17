@@ -1,5 +1,10 @@
-//! Minimal MP4 (ISO BMFF) writer for clips: one H.264 track plus any number
-//! of AAC tracks. No re-encoding: packets are copied as they are.
+//! Minimal MP4 (ISO BMFF) writer for clips: an optional H.264 track plus
+//! any number of AAC tracks. No re-encoding: packets are copied as they are.
+//!
+//! Each track's edit list places it on the clip timeline. Note that Windows'
+//! Media Foundation treats the media time of an edit as a delay instead of
+//! a skip, so files meant for Windows players should not start a track
+//! before the clip start (see `video::smartcut`).
 //!
 //! Because the whole clip is in memory, all sample sizes are known up front
 //! and the index (moov) is written before the data (mdat), which makes the
@@ -33,10 +38,18 @@ struct Track<'a> {
     media_duration: u64,
     /// Offset of the first sample relative to the clip start (100 ns).
     start_offset: i64,
+    /// Length of the clip from its start (100 ns): nothing after it is shown.
+    clip_length: i64,
 }
 
 impl<'a> Track<'a> {
-    fn new(kind: TrackKind<'a>, timescale: u32, packets: &'a [Packet], clip_start: i64) -> Self {
+    fn new(
+        kind: TrackKind<'a>,
+        timescale: u32,
+        packets: &'a [Packet],
+        clip_start: i64,
+        clip_end: i64,
+    ) -> Self {
         let first = packets.first().map(|p| p.pts).unwrap_or(clip_start);
         let to_media = |ticks: i64| -> i64 {
             ((i128::from(ticks) * i128::from(timescale) + i128::from(TICKS_PER_SECOND / 2))
@@ -60,6 +73,7 @@ impl<'a> Track<'a> {
             durations,
             media_duration,
             start_offset: first - clip_start,
+            clip_length: clip_end.saturating_sub(clip_start),
         }
     }
 
@@ -74,45 +88,89 @@ impl<'a> Track<'a> {
     /// (segment entries, total presentation duration in movie timescale).
     fn edit_list(&self) -> (Vec<(u32, i32)>, u64) {
         let mut entries = Vec::new();
-        let movie_duration = self.to_movie(self.media_duration);
+        let limit = ticks_to_movie(self.clip_length);
         if self.start_offset > 0 {
             // Track starts after the clip: insert an empty edit (silence).
-            let gap = (self.start_offset * i64::from(MOVIE_TIMESCALE) / TICKS_PER_SECOND) as u64;
+            let gap = ticks_to_movie(self.start_offset).min(limit);
+            let shown = self.to_movie(self.media_duration).min(limit - gap);
             entries.push((gap as u32, -1));
-            entries.push((movie_duration as u32, 0));
-            (entries, gap + movie_duration)
+            entries.push((shown as u32, 0));
+            (entries, gap + shown)
         } else {
             // Track starts before the clip: skip the leading part.
-            let skip_media =
-                (-self.start_offset * i64::from(self.timescale) / TICKS_PER_SECOND) as u64;
-            let shown = self.to_movie(self.media_duration.saturating_sub(skip_media));
+            let skip_media = (i128::from(-self.start_offset) * i128::from(self.timescale)
+                / i128::from(TICKS_PER_SECOND)) as u64;
+            let shown = self
+                .to_movie(self.media_duration.saturating_sub(skip_media))
+                .min(limit);
             entries.push((shown as u32, skip_media as i32));
             (entries, shown)
         }
     }
 }
 
+/// 100 ns ticks to the movie timescale.
+fn ticks_to_movie(ticks: i64) -> u64 {
+    (i128::from(ticks.max(0)) * i128::from(MOVIE_TIMESCALE) / i128::from(TICKS_PER_SECOND))
+        .min(i128::from(u32::MAX)) as u64
+}
+
 pub fn write_clip(path: &Path, clip: &Clip) -> Result<()> {
     if clip.video_packets.is_empty() {
         bail!("clip has no video");
     }
-    let clip_start = clip.video_packets[0].pts;
+    let audio: Vec<(&AudioTrackInfo, &[Packet])> = clip
+        .audio
+        .iter()
+        .map(|(info, packets)| (info, packets.as_slice()))
+        .collect();
+    let start = clip.video_packets[0].pts;
+    write(
+        path,
+        Some((&clip.video, &clip.video_packets)),
+        &audio,
+        start,
+        i64::MAX,
+    )
+}
 
-    let mut tracks = vec![Track::new(
-        TrackKind::Video(&clip.video),
-        VIDEO_TIMESCALE,
-        &clip.video_packets,
-        clip_start,
-    )];
-    for (info, packets) in &clip.audio {
+/// Writes the given packets as one file whose timeline runs from `start`
+/// to `end` (100 ns, on the packets' timeline). Packets before `start`, such
+/// as the frames after the previous keyframe, are stored but hidden by the
+/// edit lists.
+pub fn write(
+    path: &Path,
+    video: Option<(&VideoParams, &[Packet])>,
+    audio: &[(&AudioTrackInfo, &[Packet])],
+    start: i64,
+    end: i64,
+) -> Result<()> {
+    let mut tracks = Vec::new();
+    if let Some((params, packets)) = video {
+        if packets.is_empty() {
+            bail!("clip has no video");
+        }
+        tracks.push(Track::new(
+            TrackKind::Video(params),
+            VIDEO_TIMESCALE,
+            packets,
+            start,
+            end,
+        ));
+    }
+    for &(info, packets) in audio {
         if !packets.is_empty() {
             tracks.push(Track::new(
                 TrackKind::Audio(info),
                 info.sample_rate,
                 packets,
-                clip_start,
+                start,
+                end,
             ));
         }
+    }
+    if tracks.is_empty() {
+        bail!("nothing to write: no video and no audio");
     }
 
     // Interleave samples by time so players read the file sequentially.
@@ -137,7 +195,7 @@ pub fn write_clip(path: &Path, clip: &Clip) -> Result<()> {
         payload_size += tracks[t].packets[i].data.len() as u64;
     }
 
-    let ftyp = ftyp_box();
+    let ftyp = ftyp_box(video.is_none());
     // The moov size does not depend on the offset values (co64 is fixed
     // width), so build it once to measure and once with real offsets.
     let probe = moov_box(&tracks, &relative_offsets, 0);
@@ -146,7 +204,9 @@ pub fn write_clip(path: &Path, clip: &Clip) -> Result<()> {
     let moov = moov_box(&tracks, &relative_offsets, base);
     debug_assert_eq!(moov.len(), probe.len());
 
-    let temp_path = path.with_extension("mp4.part");
+    let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
+    temp_name.push(".part");
+    let temp_path = path.with_file_name(temp_name);
     let write = || -> Result<()> {
         let file = File::create(&temp_path)
             .with_context(|| format!("cannot create {}", temp_path.display()))?;
@@ -167,7 +227,7 @@ pub fn write_clip(path: &Path, clip: &Clip) -> Result<()> {
         return Err(e).context("writing the clip failed");
     }
     std::fs::rename(&temp_path, path)
-        .with_context(|| format!("cannot rename clip to {}", path.display()))?;
+        .with_context(|| format!("cannot rename the file to {}", path.display()))?;
     Ok(())
 }
 
@@ -243,13 +303,15 @@ impl Bytes {
     }
 }
 
-fn ftyp_box() -> Vec<u8> {
+fn ftyp_box(audio_only: bool) -> Vec<u8> {
     let mut b = Bytes::new();
-    b.bytes(b"isom")
+    let major: &[u8; 4] = if audio_only { b"M4A " } else { b"isom" };
+    b.bytes(major)
         .u32(0x200)
+        .bytes(major)
         .bytes(b"isom")
         .bytes(b"iso2")
-        .bytes(b"avc1")
+        .bytes(if audio_only { b"mp42" } else { b"avc1" })
         .bytes(b"mp41");
     make_box(b"ftyp", &b.take())
 }
