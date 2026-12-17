@@ -9,6 +9,7 @@
 mod art;
 pub mod editor;
 mod icon;
+mod library;
 mod settings;
 mod theme;
 mod tray;
@@ -620,8 +621,8 @@ fn open_settings() {
     }
 }
 
-/// Opens a clip in the editor: `path`, or else the last saved clip, or else
-/// the newest clip in the output folder.
+/// Opens the editor with the gallery of the clips folder and a clip loaded:
+/// `path`, or else the last saved clip, or else the newest clip there.
 fn open_editor(path: Option<PathBuf>) {
     let Some((last, dir, theme_setting)) = with_app(|app| {
         (
@@ -632,11 +633,11 @@ fn open_editor(path: Option<PathBuf>) {
     }) else {
         return;
     };
-    let Some(path) = path.or(last).or_else(|| editor::newest_clip(&dir)) else {
-        util::warning_box(None, "There are no clips to edit yet.");
-        return;
-    };
-    if let Err(e) = editor::open(&path, theme::is_dark(&theme_setting)) {
+    // The last clip may have been renamed or deleted from the gallery since.
+    let path = path
+        .or(last.filter(|p| p.exists()))
+        .or_else(|| editor::newest_clip(&dir));
+    if let Err(e) = editor::open(path.as_deref(), &dir, theme::is_dark(&theme_setting)) {
         log_error!("cannot open the editor: {e:#}");
         util::error_box(None, &format!("Cannot open the clip in the editor:\n{e:#}"));
     }
@@ -667,7 +668,7 @@ fn show_menu(hwnd: HWND) {
             MF_STRING | MF_GRAYED
         };
         let _ = AppendMenuW(menu, save_flags, CMD_SAVE as usize, &save_label);
-        let _ = AppendMenuW(menu, MF_STRING, CMD_EDIT as usize, w!("Edit last clip..."));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_EDIT as usize, w!("Clips..."));
         let _ = AppendMenuW(
             menu,
             MF_STRING,

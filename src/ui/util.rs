@@ -104,3 +104,17 @@ pub fn reveal_file(file: &Path) {
         );
     }
 }
+
+/// Opens a file with its default program.
+pub fn open_path(path: &Path) {
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(path.as_os_str()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}

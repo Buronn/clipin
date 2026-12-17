@@ -29,7 +29,8 @@ Foundation, WASAPI): no `ffmpeg.exe`, no external processes.
   that re-encodes only the frames up to the next keyframe (at most about a
   second) and copies the rest, a waveform per audio track, and export to
   MP4 (video with the chosen tracks), M4A, MP3 or WAV, one file per track or
-  all tracks mixed into one.
+  all tracks mixed into one. A gallery of the clips folder (thumbnails,
+  durations, exports included) sits beside it to open, rename or delete clips.
 - Settings window in the style of the Windows 11 settings app (native
   Win32, no web runtime); settings are stored in a readable TOML file.
 - Capture page with everything in one place: a live preview of the chosen
@@ -68,7 +69,7 @@ Run `clipin.exe`. It starts recording and adds a red dot icon to the
 notification area.
 
 - Press the hotkey (`Alt+F10` by default) to save the last N seconds.
-- Right-click the tray icon for: Save clip, Edit last clip, Open clips folder,
+- Right-click the tray icon for: Save clip, Clips, Open clips folder,
   Settings, Check for updates, Exit.
 - Left-click the tray icon (or launch `clipin.exe` again) to open Settings.
 - Click the "Clip saved" notification to open the clip in the editor.
@@ -77,6 +78,15 @@ Clips are saved to `%USERPROFILE%\Videos\Clips` by default, named
 `Clip_YYYY-MM-DD_HH-MM-SS.mp4`.
 
 ### Editing a clip
+
+The editor opens from the "Clip saved" notification or from **Clips...** in
+the tray menu. On its left, a gallery lists the clips folder, newest first:
+the clips and everything exported from them (MP4, M4A, MP3, WAV), with a
+thumbnail, the duration and the size; it follows the folder as files come
+and go. Click a clip to edit it (MP3 and WAV open in the default player),
+or right-click it to rename it, show it in the folder or move it to the
+Recycle Bin. `F2` renames and `Delete` recycles the open clip;
+`Page Up`/`Page Down` open the previous or next one.
 
 The editor plays the clip and shows a timeline with one waveform row per
 audio track. Set the start and end with `I` and `O` (or drag the handles),
@@ -174,7 +184,7 @@ These commands are meant for testing and troubleshooting:
 ```text
 clipin --test-clip [seconds]  Record for the given time, save a clip, print CPU/RAM usage
 clipin --probe <file.mp4>     Decode a clip with Media Foundation and print its streams
-clipin --edit [file.mp4]      Open a clip (by default the newest one) in the editor
+clipin --edit [file.mp4]      Open a clip (by default the newest one) and its folder in the editor
 clipin --export <file.mp4> <mp4|m4a|mp3|wav> [start_s] [end_s] [tracks] [--merge]
                               Export part of a clip without the window
 clipin --list-devices         List monitors and microphones (with their ids)

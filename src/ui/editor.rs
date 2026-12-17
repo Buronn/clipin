@@ -7,18 +7,21 @@
 //! and report back with a posted message.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DeleteDC, DeleteObject,
-    EndPaint, FW_NORMAL, FW_SEMIBOLD, FillRect, HBRUSH, HDC, HFONT, InvalidateRect,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode, TRANSPARENT,
+    BITMAP, BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen,
+    CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
+    DeleteDC, DeleteObject, EndPaint, FW_NORMAL, FW_SEMIBOLD, FillRect, GetObjectW, HBITMAP,
+    HBRUSH, HDC, HFONT, IntersectClipRect, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+    SRCCOPY, ScreenToClient, SelectClipRgn, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows::Win32::Media::MediaFoundation::{
     IMFPMediaPlayer, MF_MT_MAJOR_TYPE, MFMediaType_Audio, MFP_MEDIAPLAYER_STATE_PAUSED,
@@ -31,31 +34,36 @@ use windows::Win32::System::Com::StructuredStorage::{
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Variant::VT_I8;
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Controls::{EM_SETSEL, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_SPACE, VK_UP,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, IShellItem,
-    SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    DefSubclassProc, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog,
+    IShellItem, RemoveWindowSubclass, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-    GetMessageW, GetSystemMetrics, HTCLIENT, HWND_BOTTOM, IDC_ARROW, IDC_HAND, IDC_SIZEWE,
-    IsWindow, KillTimer, LoadCursorW, LoadIconW, MINMAXINFO, MSG, MoveWindow, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetForegroundWindow, SetTimer,
-    SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    AppendMenuW, CS_DBLCLKS, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, GetClientRect, GetMessageW, GetParent,
+    GetSystemMetrics, HTCLIENT, HWND_BOTTOM, IDC_ARROW, IDC_HAND, IDC_SIZEWE, IsWindow, KillTimer,
+    LoadCursorW, LoadIconW, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, MoveWindow, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR, WM_CLOSE,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_BORDER,
+    WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{GUID, HSTRING, PCWSTR, w};
 
+use super::library::{self, Entry};
 use super::settings::{
     ACCENT, ACCENT_TEXT, BACKGROUND, BUTTON_HOVER_BORDER, BUTTON_PRESSED, CARD, CARD_BORDER,
     DANGER, NAV_HOVER, NAV_SELECTED, ON_ACCENT, PREVIEW_BG, PREVIEW_TEXT, ROW, TEXT,
@@ -74,6 +82,8 @@ const CLASS_NAME: PCWSTR = w!("ClipinEditor");
 const VIDEO_CLASS: PCWSTR = w!("ClipinEditorVideo");
 /// A worker finished: read the event channel.
 const WM_APP_EVENT: u32 = WM_APP + 40;
+/// The rename box is done: wparam 1 to keep the new name, 0 to cancel.
+const WM_APP_RENAME: u32 = WM_APP + 41;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 30;
 /// Waveform resolution over the whole clip.
@@ -84,9 +94,9 @@ const SEEK_INTERVAL_MS: u128 = 40;
 const BACKGROUND_ENV: &str = "CLIPIN_EDITOR_BACKGROUND";
 
 // Layout in 96-DPI pixels.
-const CLIENT_W: i32 = 1120;
+const CLIENT_W: i32 = 1450;
 const CLIENT_H: i32 = 780;
-const MIN_W: i32 = 760;
+const MIN_W: i32 = 1090;
 const MIN_H: i32 = 560;
 const MARGIN: i32 = 16;
 const HEADER_H: i32 = 60;
@@ -98,6 +108,13 @@ const LABEL_W: i32 = 200;
 const BUTTON_H: i32 = 32;
 const SEGMENT_W: i32 = 58;
 const HANDLE_GRAB: i32 = 7;
+// Gallery of the clips folder, on the left.
+const SIDEBAR_W: i32 = 330;
+const ITEM_H: i32 = 72;
+const THUMB_W: i32 = 96;
+const THUMB_H: i32 = 54;
+/// How often the clips folder is read again.
+const SCAN_INTERVAL_MS: u128 = 2000;
 
 const GLYPH_PLAY: &str = "\u{E768}";
 const GLYPH_PAUSE: &str = "\u{E769}";
@@ -106,6 +123,8 @@ const GLYPH_NEXT: &str = "\u{E893}";
 const GLYPH_FOLDER: &str = "\u{E838}";
 const GLYPH_OPEN: &str = "\u{E8E5}";
 const GLYPH_CHECK: &str = "\u{E73E}";
+const GLYPH_VIDEO: &str = "\u{E714}";
+const GLYPH_AUDIO: &str = "\u{E8D6}";
 
 thread_local! {
     static STATE: RefCell<Option<Editor>> = const { RefCell::new(None) };
@@ -155,13 +174,24 @@ pub fn register_class(instance: HINSTANCE) -> Result<()> {
     Ok(())
 }
 
-/// Opens `path` in the editor, reusing the window when it is already open.
-pub fn open(path: &Path, dark: bool) -> Result<()> {
+/// Opens the editor with the gallery of `folder` and, if given, `path`
+/// loaded; reuses the window when it is already open.
+pub fn open(path: Option<&Path>, folder: &Path, dark: bool) -> Result<()> {
     let activate = std::env::var_os(BACKGROUND_ENV).is_none();
     let raw = OPEN_HWND.with(Cell::get);
     if raw != 0 && unsafe { IsWindow(Some(HWND(raw as _))) }.as_bool() {
         let hwnd = HWND(raw as _);
-        let loaded = with_state(|e| e.load(path));
+        let loaded = with_state(|e| {
+            if e.library_dir != folder {
+                e.library_dir = folder.to_path_buf();
+                e.scroll = 0;
+            }
+            e.rescan();
+            match path {
+                Some(path) => e.load(path),
+                None => Ok(()),
+            }
+        });
         match loaded {
             Some(Err(e)) => return Err(e),
             None => bail!("the editor is busy"),
@@ -173,7 +203,10 @@ pub fn open(path: &Path, dark: bool) -> Result<()> {
         return Ok(());
     }
 
-    let media = Arc::new(demux::read(path)?);
+    let media = match path {
+        Some(path) => Some(Arc::new(demux::read(path)?)),
+        None => None,
+    };
     let dpi = unsafe { GetDpiForSystem() };
     let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }?.into();
     let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
@@ -254,14 +287,30 @@ pub fn open(path: &Path, dark: bool) -> Result<()> {
         events_rx,
         tracking: false,
         load_id: 0,
+        library_dir: folder.to_path_buf(),
+        entries: Vec::new(),
+        thumbs: HashMap::new(),
+        requested: HashMap::new(),
+        scroll: 0,
+        last_scan: Instant::now(),
+        rename: None,
+        edit_brush: None,
     };
     settings::set_dark(dark);
     theme::allow_dark(hwnd, dark);
     theme::title_bar(hwnd, dark);
-    editor.set_clip(path, media);
+    if let (Some(path), Some(media)) = (path, media) {
+        editor.set_clip(path, media);
+    }
     STATE.with(|cell| *cell.borrow_mut() = Some(editor));
     OPEN_HWND.with(|cell| cell.set(hwnd.0 as isize));
-    with_state(|e| e.layout_video());
+    with_state(|e| {
+        e.rescan();
+        if let Some(i) = e.current_index() {
+            e.ensure_visible(i);
+        }
+        e.layout_video();
+    });
     unsafe {
         let _ = SetTimer(Some(hwnd), TIMER_ID, TIMER_MS, None);
         if activate {
@@ -295,17 +344,19 @@ pub fn close() {
 pub fn run_standalone(path: Option<PathBuf>) -> Result<()> {
     let _com = ComGuard::sta()?;
     let config = Config::load_or_create(&Config::path()).unwrap_or_default();
-    let path = match path {
-        Some(path) => path,
-        None => newest_clip(&config.output_dir)
-            .with_context(|| format!("no clips in {}", config.output_dir.display()))?,
-    };
+    // A file given on the command line brings its own folder to the gallery.
+    let folder = path
+        .as_ref()
+        .and_then(|p| p.parent())
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(|| config.output_dir.clone(), Path::to_path_buf);
+    let path = path.or_else(|| newest_clip(&config.output_dir));
     let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }?.into();
     register_class(instance)?;
     let dark = theme::is_dark(&config.theme);
     theme::set_app_mode(dark);
     STANDALONE.with(|s| s.set(true));
-    open(&path, dark)?;
+    open(path.as_deref(), &folder, dark)?;
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
         unsafe {
@@ -410,8 +461,18 @@ struct Clip {
 }
 
 enum Event {
-    Waves { id: u64, peaks: Vec<Vec<f32>> },
+    Waves {
+        id: u64,
+        peaks: Vec<Vec<f32>>,
+    },
     Exported(Result<(Vec<PathBuf>, u128), String>),
+    /// Thumbnail (an HBITMAP, 0 for none) and duration of a gallery entry.
+    Details {
+        path: PathBuf,
+        modified: SystemTime,
+        bitmap: isize,
+        duration: Option<i64>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -430,6 +491,8 @@ enum Hit {
     Timeline,
     StartHandle,
     EndHandle,
+    /// An entry of the gallery (index in `Editor::entries`).
+    Item(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -478,6 +541,18 @@ struct Layout {
     buttons: Vec<Button>,
 }
 
+struct Thumb {
+    modified: SystemTime,
+    bitmap: Option<HBITMAP>,
+    duration: Option<i64>,
+}
+
+/// A gallery entry being renamed in place.
+struct Rename {
+    path: PathBuf,
+    edit: HWND,
+}
+
 struct Status {
     text: String,
     error: bool,
@@ -509,6 +584,16 @@ struct Editor {
     events_rx: Receiver<Event>,
     tracking: bool,
     load_id: u64,
+    /// The gallery: the clips folder, newest first.
+    library_dir: PathBuf,
+    entries: Vec<Entry>,
+    thumbs: HashMap<PathBuf, Thumb>,
+    /// Details asked for, by modification time (asked once per version).
+    requested: HashMap<PathBuf, SystemTime>,
+    scroll: i32,
+    last_scan: Instant,
+    rename: Option<Rename>,
+    edit_brush: Option<HBRUSH>,
 }
 
 /// What a handler wants done once the state is no longer borrowed (modal
@@ -516,6 +601,9 @@ struct Editor {
 enum After {
     Nothing,
     OpenDialog(Option<PathBuf>),
+    /// Right-click on a gallery entry, at a screen point.
+    ItemMenu(PathBuf, i32, i32),
+    Delete(PathBuf),
     Close,
 }
 
@@ -535,6 +623,10 @@ impl Editor {
         self.player = None;
         self.set_clip(path, media);
         self.start_player();
+        if let Some(i) = self.current_index() {
+            self.ensure_visible(i);
+        }
+        self.layout_video();
         self.invalidate();
         Ok(())
     }
@@ -575,6 +667,11 @@ impl Editor {
         self.pending_seek = None;
         if media.video.is_none() && self.format == Format::Mp4 {
             self.format = Format::M4a;
+        }
+        // Back from an audio file (which moved the format off MP4) to a video.
+        let had_video = self.clip.as_ref().is_none_or(|c| c.media.video.is_some());
+        if media.video.is_some() && !had_video && self.format == Format::M4a {
+            self.format = Format::Mp4;
         }
         self.load_id += 1;
         self.clip = Some(Clip {
@@ -712,6 +809,9 @@ impl Editor {
 
     fn on_timer(&mut self) {
         self.flush_seek(self.drag.is_none());
+        if self.last_scan.elapsed().as_millis() >= SCAN_INTERVAL_MS {
+            self.rescan();
+        }
         let duration = self.duration();
         let Some(player) = &mut self.player else {
             return;
@@ -831,6 +931,12 @@ impl Editor {
                         }
                     }
                 }
+                Event::Details {
+                    path,
+                    modified,
+                    bitmap,
+                    duration,
+                } => self.set_details(path, modified, bitmap, duration),
                 Event::Exported(result) => {
                     self.busy = false;
                     match result {
@@ -847,6 +953,7 @@ impl Editor {
                             };
                             self.status = Some(Status { text, error: false });
                             self.last_export = files;
+                            self.rescan();
                         }
                         Err(e) => {
                             log_error!("editor export failed: {e}");
@@ -883,6 +990,8 @@ impl Editor {
                     util::reveal_file(file);
                 } else if let Some(clip) = &self.clip {
                     util::reveal_file(&clip.path);
+                } else {
+                    util::open_folder(&self.library_dir);
                 }
             }
             Hit::Format(format) => {
@@ -895,6 +1004,7 @@ impl Editor {
             }
             Hit::Export => self.export(),
             Hit::Track(i) => self.toggle_track(i),
+            Hit::Item(i) => self.select_entry(i),
             Hit::Timeline | Hit::StartHandle | Hit::EndHandle => {}
         }
         After::Nothing
@@ -915,6 +1025,18 @@ impl Editor {
             k if k == VK_HOME.0 => self.seek(self.selection.0),
             k if k == VK_END.0 => self.seek(self.selection.1),
             k if k == VK_RETURN.0 => self.export(),
+            k if k == VK_PRIOR.0 => self.step_clip(-1),
+            k if k == VK_NEXT.0 => self.step_clip(1),
+            k if k == VK_F2.0 => {
+                if let Some(path) = self.clip.as_ref().map(|c| c.path.clone()) {
+                    self.begin_rename(&path);
+                }
+            }
+            k if k == VK_DELETE.0 => {
+                if let Some(clip) = &self.clip {
+                    return After::Delete(clip.path.clone());
+                }
+            }
             k if k == VK_ESCAPE.0 => return After::Close,
             0x49 => self.set_start(self.position), // I
             0x4F if ctrl => return self.activate(Hit::Open),
@@ -936,6 +1058,9 @@ impl Editor {
     }
 
     fn hit_test(&self, x: i32, y: i32) -> Option<Hit> {
+        if x < self.d(SIDEBAR_W) {
+            return self.item_at(x, y).map(Hit::Item);
+        }
         let layout = self.layout();
         let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
         for button in &layout.buttons {
@@ -1099,6 +1224,8 @@ impl Editor {
         let client = self.client();
         let (w, h) = (client.right, client.bottom);
         let margin = d(MARGIN);
+        // Everything but the gallery starts here.
+        let left = d(SIDEBAR_W) + margin;
         let track_count = self.clip.as_ref().map_or(0, |c| c.tracks.len()) as i32;
         let mut buttons = Vec::new();
         let button = |hit, rect, label: &str, glyph, style, enabled| Button {
@@ -1137,13 +1264,13 @@ impl Editor {
             true,
         ));
         let title = RECT {
-            left: margin,
+            left,
             top: d(8),
             right: open.left - d(12),
             bottom: d(34),
         };
         let info = RECT {
-            left: margin,
+            left,
             top: d(34),
             right: open.left - d(12),
             bottom: d(54),
@@ -1151,20 +1278,20 @@ impl Editor {
 
         // Footer and the card with the timeline.
         let footer = RECT {
-            left: 0,
+            left: d(SIDEBAR_W),
             top: h - d(FOOTER_H),
             right: w,
             bottom: h,
         };
         let card_h = d(TRANSPORT_H + TIMELINE_H + 10) + track_count * d(TRACK_H);
         let card = RECT {
-            left: margin,
+            left,
             top: footer.top - d(12) - card_h,
             right: w - margin,
             bottom: footer.top - d(12),
         };
         let video = RECT {
-            left: margin,
+            left,
             top: d(HEADER_H),
             right: w - margin,
             bottom: (card.top - d(12)).max(d(HEADER_H) + d(40)),
@@ -1270,7 +1397,7 @@ impl Editor {
 
         // Footer: format, merge, hint, export.
         let fy = footer.top + (d(FOOTER_H) - d(BUTTON_H)) / 2;
-        let export_label = rect(margin, fy, d(72), d(BUTTON_H));
+        let export_label = rect(left, fy, d(72), d(BUTTON_H));
         let mut x = export_label.right;
         let has_video = self.clip.as_ref().is_some_and(|c| c.media.video.is_some());
         for (i, format) in Format::ALL.into_iter().enumerate() {
@@ -1339,6 +1466,11 @@ impl Editor {
 
     fn layout_video(&self) {
         let r = self.layout().video;
+        // Without video (no clip, or audio only) the window behind shows why.
+        let show = self.clip.as_ref().is_some_and(|c| c.media.video.is_some());
+        unsafe {
+            let _ = ShowWindow(self.video, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
         unsafe {
             let _ = MoveWindow(
                 self.video,
@@ -1369,8 +1501,27 @@ impl Editor {
         let d = |v: i32| self.d(v);
         unsafe { SetBkMode(hdc, TRANSPARENT) };
         fill(hdc, client, BACKGROUND);
+        self.paint_sidebar(hdc);
 
         // Header.
+        if self.clip.is_none() {
+            draw_text(
+                hdc,
+                layout.title,
+                "No clip open",
+                self.fonts.heading,
+                TEXT,
+                false,
+            );
+            draw_text(
+                hdc,
+                layout.info,
+                "Pick a clip on the left, or open one",
+                self.fonts.small,
+                TEXT_SECONDARY,
+                false,
+            );
+        }
         if let Some(clip) = &self.clip {
             let name = clip
                 .path
@@ -1390,14 +1541,14 @@ impl Editor {
 
         // Behind the video window (seen only while it resizes) and audio-only files.
         fill(hdc, layout.video, PREVIEW_BG);
-        if self.clip.as_ref().is_some_and(|c| c.media.video.is_none()) {
-            draw_label(
-                hdc,
-                layout.video,
-                "No video in this file",
-                self.fonts.body,
-                PREVIEW_TEXT,
-            );
+        let empty = match &self.clip {
+            Some(clip) if clip.media.video.is_none() => Some("No video in this file"),
+            Some(_) => None,
+            None if self.entries.is_empty() => Some("No clips in this folder yet"),
+            None => Some("Pick a clip on the left"),
+        };
+        if let Some(text) = empty {
+            draw_label(hdc, layout.video, text, self.fonts.body, PREVIEW_TEXT);
         }
 
         // Card.
@@ -1518,7 +1669,8 @@ impl Editor {
                 .find(|s| s * width / seconds >= f64::from(d(70)))
                 .unwrap_or(1200.0);
             let mut s = step;
-            while s < seconds {
+            // No label right at the end, under the end handle.
+            while s < seconds && (seconds - s) / seconds * width >= f64::from(d(36)) {
                 let x = tl.left + (s / seconds * width) as i32;
                 fill(hdc, rect(x, tl.bottom - d(6), 1, d(5)), TEXT_SECONDARY);
                 let label = rect(x + d(3), tl.top, d(60), tl.bottom - tl.top - d(2));
@@ -1762,6 +1914,757 @@ impl Editor {
             }
             (None, _) => draw_label(hdc, b.rect, &b.label, self.fonts.body, text),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gallery
+
+impl Editor {
+    fn current_index(&self) -> Option<usize> {
+        let clip = self.clip.as_ref()?;
+        self.entries
+            .iter()
+            .position(|e| same_path(&e.path, &clip.path))
+    }
+
+    /// Reads the clips folder again and asks for the details of new files.
+    fn rescan(&mut self) {
+        self.last_scan = Instant::now();
+        let entries = library::scan(&self.library_dir);
+        if entries == self.entries {
+            return;
+        }
+        self.thumbs.retain(|path, thumb| {
+            let keep = entries
+                .iter()
+                .any(|e| &e.path == path && e.modified == thumb.modified);
+            if !keep && let Some(bitmap) = thumb.bitmap {
+                library::delete_bitmap(bitmap);
+            }
+            keep
+        });
+        self.requested
+            .retain(|path, _| entries.iter().any(|e| &e.path == path));
+        if let Some(rename) = &self.rename
+            && !entries.iter().any(|e| e.path == rename.path)
+        {
+            self.finish_rename(false);
+        }
+        self.entries = entries;
+        self.scroll = self.scroll.clamp(0, self.max_scroll());
+        self.request_details();
+        self.invalidate();
+    }
+
+    /// Thumbnails and durations come from the Windows shell, on a worker
+    /// thread, newest first.
+    fn request_details(&mut self) {
+        let wanted: Vec<(PathBuf, SystemTime, bool)> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                !self
+                    .thumbs
+                    .get(&e.path)
+                    .is_some_and(|t| t.modified == e.modified)
+            })
+            .filter(|e| self.requested.get(&e.path) != Some(&e.modified))
+            .map(|e| (e.path.clone(), e.modified, e.has_video()))
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        for (path, modified, _) in &wanted {
+            self.requested.insert(path.clone(), *modified);
+        }
+        let size = (self.d(THUMB_W), self.d(THUMB_H));
+        let tx = self.events_tx.clone();
+        let hwnd = self.hwnd.0 as isize;
+        let spawned = std::thread::Builder::new()
+            .name("editor-thumbs".into())
+            .spawn(move || {
+                let _com = ComGuard::sta();
+                for (path, modified, video) in wanted {
+                    let details = library::details(&path, video, size);
+                    let event = Event::Details {
+                        path,
+                        modified,
+                        bitmap: details.thumbnail.map_or(0, |b| b.0 as isize),
+                        duration: details.duration,
+                    };
+                    if tx.send(event).is_err() {
+                        // The editor is gone.
+                        if let Some(bitmap) = details.thumbnail {
+                            library::delete_bitmap(bitmap);
+                        }
+                        return;
+                    }
+                    post_event(hwnd);
+                }
+            });
+        if let Err(e) = spawned {
+            log_warn!("cannot start the thumbnail thread: {e}");
+        }
+    }
+
+    fn set_details(
+        &mut self,
+        path: PathBuf,
+        modified: SystemTime,
+        bitmap: isize,
+        duration: Option<i64>,
+    ) {
+        let bitmap = (bitmap != 0).then_some(HBITMAP(bitmap as _));
+        let listed = self
+            .entries
+            .iter()
+            .any(|e| e.path == path && e.modified == modified);
+        if !listed {
+            if let Some(bitmap) = bitmap {
+                library::delete_bitmap(bitmap);
+            }
+            return;
+        }
+        let thumb = Thumb {
+            modified,
+            bitmap,
+            duration,
+        };
+        if let Some(old) = self.thumbs.insert(path, thumb)
+            && let Some(bitmap) = old.bitmap
+        {
+            library::delete_bitmap(bitmap);
+        }
+    }
+
+    /// Frees the GDI objects of the gallery (the window is closing).
+    fn release_gdi(&mut self) {
+        for (_, thumb) in self.thumbs.drain() {
+            if let Some(bitmap) = thumb.bitmap {
+                library::delete_bitmap(bitmap);
+            }
+        }
+        while let Ok(event) = self.events_rx.try_recv() {
+            if let Event::Details { bitmap, .. } = event
+                && bitmap != 0
+            {
+                library::delete_bitmap(HBITMAP(bitmap as _));
+            }
+        }
+        if let Some(brush) = self.edit_brush.take() {
+            let _ = unsafe { DeleteObject(brush.into()) };
+        }
+    }
+
+    // --- geometry ------------------------------------------------------------
+
+    fn list_rect(&self) -> RECT {
+        RECT {
+            left: 0,
+            top: self.d(HEADER_H),
+            right: self.d(SIDEBAR_W),
+            bottom: self.client().bottom,
+        }
+    }
+
+    fn item_rect(&self, i: usize) -> RECT {
+        let list = self.list_rect();
+        let top = list.top + i as i32 * self.d(ITEM_H) - self.scroll;
+        RECT {
+            left: list.left + self.d(8),
+            top,
+            right: list.right - self.d(10),
+            bottom: top + self.d(ITEM_H) - self.d(4),
+        }
+    }
+
+    /// Thumbnail, name and details line of an item.
+    fn item_parts(&self, r: RECT) -> (RECT, RECT, RECT) {
+        let d = |v: i32| self.d(v);
+        let thumb = rect(
+            r.left + d(6),
+            (r.top + r.bottom - d(THUMB_H)) / 2,
+            d(THUMB_W),
+            d(THUMB_H),
+        );
+        let name = RECT {
+            left: thumb.right + d(10),
+            top: r.top + d(11),
+            right: r.right - d(6),
+            bottom: r.top + d(34),
+        };
+        let detail = RECT {
+            top: name.bottom,
+            bottom: name.bottom + d(20),
+            ..name
+        };
+        (thumb, name, detail)
+    }
+
+    fn max_scroll(&self) -> i32 {
+        let list = self.list_rect();
+        let content = self.entries.len() as i32 * self.d(ITEM_H) + self.d(8);
+        (content - (list.bottom - list.top)).max(0)
+    }
+
+    fn item_at(&self, x: i32, y: i32) -> Option<usize> {
+        let list = self.list_rect();
+        if y < list.top || y >= list.bottom {
+            return None;
+        }
+        let i = ((y - list.top + self.scroll) / self.d(ITEM_H)) as usize;
+        if i >= self.entries.len() {
+            return None;
+        }
+        let r = self.item_rect(i);
+        (x >= r.left && x < r.right && y >= r.top && y < r.bottom).then_some(i)
+    }
+
+    fn ensure_visible(&mut self, i: usize) {
+        let list = self.list_rect();
+        let r = self.item_rect(i);
+        if r.top < list.top {
+            self.scroll -= list.top - r.top + self.d(4);
+        } else if r.bottom > list.bottom {
+            self.scroll += r.bottom - list.bottom + self.d(4);
+        }
+        self.scroll = self.scroll.clamp(0, self.max_scroll());
+    }
+
+    fn scroll_by(&mut self, delta: i32) {
+        if self.rename.is_some() {
+            return;
+        }
+        let scroll = (self.scroll + delta).clamp(0, self.max_scroll());
+        if scroll != self.scroll {
+            self.scroll = scroll;
+            self.hot = None;
+            self.invalidate();
+        }
+    }
+
+    // --- actions -------------------------------------------------------------
+
+    /// Opens an entry: clips in the editor, other audio in the default player.
+    fn select_entry(&mut self, i: usize) {
+        let Some(entry) = self.entries.get(i).cloned() else {
+            return;
+        };
+        if self.current_index() == Some(i) {
+            return;
+        }
+        if !entry.editable() {
+            util::open_path(&entry.path);
+            self.status = Some(Status {
+                text: format!("Opened {} in the default player", entry.name),
+                error: false,
+            });
+            self.invalidate();
+            return;
+        }
+        if let Err(e) = self.load(&entry.path) {
+            log_warn!("editor cannot open {}: {e:#}", entry.path.display());
+            self.status = Some(Status {
+                text: format!("Cannot open {}: {e:#}", entry.name),
+                error: true,
+            });
+            self.invalidate();
+        }
+    }
+
+    fn open_entry(&mut self, path: &Path) {
+        if let Some(i) = self.entries.iter().position(|e| e.path == path) {
+            self.select_entry(i);
+        }
+    }
+
+    /// The next (`dir` 1, older) or previous (-1) clip the editor can open.
+    fn step_clip(&mut self, dir: i32) {
+        let n = self.entries.len() as i32;
+        let mut i = match self.current_index() {
+            Some(i) => i as i32 + dir,
+            None if dir > 0 => 0,
+            None => n - 1,
+        };
+        while (0..n).contains(&i) {
+            if self.entries[i as usize].editable() {
+                self.select_entry(i as usize);
+                return;
+            }
+            i += dir;
+        }
+    }
+
+    fn clear_clip(&mut self) {
+        self.player = None;
+        self.clip = None;
+        self.playing = false;
+        self.position = 0;
+        self.selection = (0, 0);
+        self.last_export.clear();
+        self.pending_seek = None;
+        self.load_id += 1;
+        util::set_window_text(self.hwnd, "Clipin Editor");
+        self.layout_video();
+        self.invalidate();
+    }
+
+    /// Before deleting `path`: lets go of it if it is open (the preview
+    /// keeps the file open). Returns its place in the list.
+    fn release_file(&mut self, path: &Path) -> Option<usize> {
+        if self.clip.as_ref().is_some_and(|c| same_path(&c.path, path)) {
+            self.playing = false;
+            self.player = None;
+        }
+        self.entries.iter().position(|e| same_path(&e.path, path))
+    }
+
+    fn after_delete(&mut self, path: &Path, index: Option<usize>, result: Result<()>) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let current = self.clip.as_ref().is_some_and(|c| same_path(&c.path, path));
+        match result {
+            Ok(()) => {
+                log_info!("editor moved {} to the Recycle Bin", path.display());
+                self.last_export.retain(|p| !same_path(p, path));
+                self.rescan();
+                if current {
+                    // The next clip down the list takes its place, else the one above.
+                    let i = index.unwrap_or(0).min(self.entries.len());
+                    let next = (i..self.entries.len())
+                        .chain((0..i).rev())
+                        .find(|&j| self.entries[j].editable())
+                        .map(|j| self.entries[j].path.clone());
+                    match next {
+                        Some(next) if self.load(&next).is_ok() => {}
+                        _ => self.clear_clip(),
+                    }
+                }
+                self.status = Some(Status {
+                    text: format!("Moved {name} to the Recycle Bin"),
+                    error: false,
+                });
+            }
+            Err(e) => {
+                log_warn!("cannot delete {}: {e:#}", path.display());
+                if current {
+                    let position = self.position;
+                    self.start_player();
+                    self.seek(position);
+                }
+                self.status = Some(Status {
+                    text: format!("Cannot delete {name}: {e:#}"),
+                    error: true,
+                });
+            }
+        }
+        self.invalidate();
+    }
+
+    /// Puts an edit box over the name of `path` in the list.
+    fn begin_rename(&mut self, path: &Path) {
+        if self.rename.is_some() {
+            return;
+        }
+        let Some(i) = self.entries.iter().position(|e| same_path(&e.path, path)) else {
+            return;
+        };
+        self.ensure_visible(i);
+        let (_, name, _) = self.item_parts(self.item_rect(i));
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Ok(instance) = (unsafe { GetModuleHandleW(None) }) else {
+            return;
+        };
+        let edit = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("EDIT"),
+                &HSTRING::from(stem),
+                WS_CHILD | WS_VISIBLE | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                name.left - self.d(3),
+                name.top,
+                name.right - name.left + self.d(3),
+                name.bottom - name.top,
+                Some(self.hwnd),
+                None,
+                Some(instance.into()),
+                None,
+            )
+        };
+        let edit = match edit {
+            Ok(edit) => edit,
+            Err(e) => {
+                log_warn!("cannot create the rename box: {e}");
+                return;
+            }
+        };
+        util::set_font(edit, self.fonts.body);
+        if self.edit_brush.is_none() {
+            self.edit_brush = Some(unsafe { CreateSolidBrush(COLORREF(tone(ROW))) });
+        }
+        self.rename = Some(Rename {
+            path: self.entries[i].path.clone(),
+            edit,
+        });
+        unsafe {
+            let _ = SetWindowSubclass(edit, Some(rename_proc), 1, 0);
+            SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            let _ = SetFocus(Some(edit));
+        }
+        self.invalidate();
+    }
+
+    /// The rename box closed: Enter or leaving it keeps the name, Esc does not.
+    fn finish_rename(&mut self, commit: bool) {
+        let Some(rename) = self.rename.take() else {
+            return;
+        };
+        let text = util::window_text(rename.edit);
+        unsafe {
+            let _ = DestroyWindow(rename.edit);
+            let _ = SetFocus(Some(self.hwnd));
+        }
+        self.invalidate();
+        let unchanged = rename
+            .path
+            .file_stem()
+            .is_some_and(|s| s.to_string_lossy() == text.trim());
+        if !commit || unchanged {
+            return;
+        }
+        let current = self
+            .clip
+            .as_ref()
+            .is_some_and(|c| same_path(&c.path, &rename.path));
+        let (position, playing) = (self.position, self.playing);
+        if current {
+            // The preview keeps the file open.
+            self.player = None;
+            self.playing = false;
+        }
+        match library::rename(&rename.path, &text) {
+            Ok(renamed) => {
+                let name = renamed
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                log_info!("editor renamed {} to {name}", rename.path.display());
+                if current && let Some(clip) = &mut self.clip {
+                    clip.path = renamed.clone();
+                    util::set_window_text(self.hwnd, &format!("{name} - Clipin Editor"));
+                }
+                for export in &mut self.last_export {
+                    if same_path(export, &rename.path) {
+                        *export = renamed.clone();
+                    }
+                }
+                self.status = Some(Status {
+                    text: format!("Renamed to {name}"),
+                    error: false,
+                });
+                self.rescan();
+            }
+            Err(e) => {
+                self.status = Some(Status {
+                    text: format!("Cannot rename: {e:#}"),
+                    error: true,
+                });
+            }
+        }
+        if current {
+            self.start_player();
+            self.seek(position);
+            if playing {
+                self.toggle_play();
+            }
+        }
+        self.invalidate();
+    }
+
+    // --- painting ------------------------------------------------------------
+
+    fn paint_sidebar(&self, hdc: HDC) {
+        let d = |v: i32| self.d(v);
+        let client = self.client();
+        let side = RECT {
+            left: 0,
+            top: 0,
+            right: d(SIDEBAR_W),
+            bottom: client.bottom,
+        };
+        fill(hdc, side, CARD);
+        fill(
+            hdc,
+            RECT {
+                left: side.right - 1,
+                ..side
+            },
+            CARD_BORDER,
+        );
+        let margin = d(MARGIN);
+        let header = RECT {
+            left: margin,
+            top: d(8),
+            right: side.right - margin,
+            bottom: d(34),
+        };
+        draw_text(hdc, header, "Clips", self.fonts.heading, TEXT, false);
+        let count = match self.entries.len() {
+            1 => "1 file".to_string(),
+            n => format!("{n} files"),
+        };
+        let folder = self
+            .library_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.library_dir.display().to_string());
+        draw_text(
+            hdc,
+            RECT {
+                top: d(34),
+                bottom: d(54),
+                ..header
+            },
+            &format!("{count}  ·  {folder}"),
+            self.fonts.small,
+            TEXT_SECONDARY,
+            false,
+        );
+
+        let list = self.list_rect();
+        unsafe {
+            IntersectClipRect(hdc, list.left, list.top, list.right - 1, list.bottom);
+        }
+        let current = self.current_index();
+        for (i, entry) in self.entries.iter().enumerate() {
+            let r = self.item_rect(i);
+            if r.bottom <= list.top || r.top >= list.bottom {
+                continue;
+            }
+            let selected = current == Some(i);
+            if selected {
+                round_rect(hdc, r, d(8), NAV_SELECTED, None);
+            } else if self.hot == Some(Hit::Item(i)) {
+                round_rect(hdc, r, d(8), NAV_HOVER, None);
+            }
+            let (thumb_rect, name_rect, detail_rect) = self.item_parts(r);
+            round_rect(hdc, thumb_rect, d(6), PREVIEW_BG, None);
+            let thumb = self.thumbs.get(&entry.path);
+            match thumb.and_then(|t| t.bitmap) {
+                Some(bitmap) => paint_bitmap(hdc, thumb_rect, bitmap),
+                None => {
+                    let glyph = if entry.has_video() {
+                        GLYPH_VIDEO
+                    } else {
+                        GLYPH_AUDIO
+                    };
+                    draw_label(hdc, thumb_rect, glyph, self.fonts.icon_large, PREVIEW_TEXT);
+                }
+            }
+            let renaming = self.rename.as_ref().is_some_and(|r| r.path == entry.path);
+            if !renaming {
+                let font = self.fonts.body;
+                let stem = entry.path.file_stem().map(|s| s.to_string_lossy());
+                let name = stem.as_deref().unwrap_or(&entry.name);
+                draw_text(hdc, name_rect, name, font, TEXT, false);
+            }
+            let mut detail = Vec::new();
+            if let Some(duration) = thumb.and_then(|t| t.duration) {
+                detail.push(format_short(duration as f64 / TICKS_PER_SECOND as f64));
+            }
+            detail.push(format_size(entry.size));
+            detail.push(entry.extension.to_uppercase());
+            draw_text(
+                hdc,
+                detail_rect,
+                &detail.join("  ·  "),
+                self.fonts.small,
+                TEXT_SECONDARY,
+                false,
+            );
+        }
+        if self.entries.is_empty() {
+            let r = RECT {
+                bottom: list.top + d(60),
+                ..list
+            };
+            draw_label(hdc, r, "No clips yet", self.fonts.body, TEXT_SECONDARY);
+        }
+        unsafe {
+            SelectClipRgn(hdc, None);
+        }
+
+        // Where the list is scrolled to.
+        let max = self.max_scroll();
+        if max > 0 {
+            let view = list.bottom - list.top;
+            let height = (view * view / (view + max)).max(d(24));
+            let y = list.top + (view - height) * self.scroll / max;
+            round_rect(
+                hdc,
+                rect(side.right - d(7), y, d(3), height),
+                d(2),
+                TOGGLE_OFF_BORDER,
+                None,
+            );
+        }
+    }
+}
+
+/// Draws `bitmap` centered in `area`, cropped to it.
+fn paint_bitmap(hdc: HDC, area: RECT, bitmap: HBITMAP) {
+    let mut info = BITMAP::default();
+    let got = unsafe {
+        GetObjectW(
+            bitmap.into(),
+            size_of::<BITMAP>() as i32,
+            Some(&mut info as *mut BITMAP as *mut _),
+        )
+    };
+    if got == 0 {
+        return;
+    }
+    let (w, h) = (info.bmWidth, info.bmHeight.abs());
+    let (aw, ah) = (area.right - area.left, area.bottom - area.top);
+    let (cw, ch) = (w.min(aw), h.min(ah));
+    unsafe {
+        let memory = CreateCompatibleDC(Some(hdc));
+        let old = SelectObject(memory, bitmap.into());
+        let _ = BitBlt(
+            hdc,
+            area.left + (aw - cw) / 2,
+            area.top + (ah - ch) / 2,
+            cw,
+            ch,
+            Some(memory),
+            (w - cw) / 2,
+            (h - ch) / 2,
+            SRCCOPY,
+        );
+        SelectObject(memory, old);
+        let _ = DeleteDC(memory);
+    }
+}
+
+/// Whether two paths name the same file (Windows ignores case).
+fn same_path(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    norm(a) == norm(b)
+}
+
+fn format_size(bytes: u64) -> String {
+    if bytes < 1_000_000 {
+        format!("{} KB", bytes.div_ceil(1000))
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1e6)
+    }
+}
+
+/// Moves `path` to the Recycle Bin (outside the state borrow: the shell
+/// may pump messages).
+fn delete_entry(hwnd: HWND, path: &Path) {
+    let Some(index) = with_state(|e| e.release_file(path)) else {
+        return;
+    };
+    let result = library::recycle(hwnd, path);
+    with_state(|e| e.after_delete(path, index, result));
+}
+
+/// The context menu of a gallery entry.
+fn entry_menu(hwnd: HWND, path: &Path, x: i32, y: i32) {
+    const OPEN: usize = 1;
+    const RENAME: usize = 2;
+    const REVEAL: usize = 3;
+    const DELETE: usize = 4;
+    let editable = with_state(|e| {
+        e.entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .map(Entry::editable)
+    })
+    .flatten();
+    let Some(editable) = editable else { return };
+    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
+        return;
+    };
+    let command = unsafe {
+        let open = if editable { w!("Edit") } else { w!("Play") };
+        let _ = AppendMenuW(menu, MF_STRING, OPEN, open);
+        let _ = AppendMenuW(menu, MF_STRING, RENAME, w!("Rename"));
+        let _ = AppendMenuW(menu, MF_STRING, REVEAL, w!("Show in folder"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, DELETE, w!("Move to Recycle Bin"));
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            x,
+            y,
+            None,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        command.0 as usize
+    };
+    match command {
+        OPEN => {
+            with_state(|e| e.open_entry(path));
+        }
+        RENAME => {
+            with_state(|e| e.begin_rename(path));
+        }
+        REVEAL => util::reveal_file(path),
+        DELETE => delete_entry(hwnd, path),
+        _ => {}
+    }
+}
+
+/// The rename box: Enter keeps the name, Esc cancels, leaving it keeps it.
+/// It only posts to the editor, whose state may be in use right now.
+unsafe extern "system" fn rename_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    let notify = |commit: bool| unsafe {
+        if let Ok(parent) = GetParent(hwnd) {
+            let _ = PostMessageW(
+                Some(parent),
+                WM_APP_RENAME,
+                WPARAM(usize::from(commit)),
+                LPARAM(0),
+            );
+        }
+    };
+    match msg {
+        WM_KEYDOWN if wparam.0 == usize::from(VK_RETURN.0) => {
+            notify(true);
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wparam.0 == usize::from(VK_ESCAPE.0) => {
+            notify(false);
+            LRESULT(0)
+        }
+        // No beep for Enter and Esc.
+        WM_CHAR if wparam.0 == 0x0d || wparam.0 == 0x1b => LRESULT(0),
+        WM_KILLFOCUS => {
+            notify(true);
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        WM_NCDESTROY => unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(rename_proc), 1);
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        },
+        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
     }
 }
 
@@ -2089,6 +2992,8 @@ fn run_after(hwnd: HWND, after: Option<After>) {
             Ok(None) => {}
             Err(e) => util::error_box(Some(hwnd), &format!("{e:#}")),
         },
+        Some(After::ItemMenu(path, x, y)) => entry_menu(hwnd, &path, x, y),
+        Some(After::Delete(path)) => delete_entry(hwnd, &path),
         Some(After::Close) => {
             let _ = unsafe { DestroyWindow(hwnd) };
         }
@@ -2127,6 +3032,9 @@ unsafe extern "system" fn editor_proc(
         WM_ERASEBKGND => LRESULT(1),
         WM_SIZE => {
             with_state(|e| {
+                // The rename box would no longer sit on its entry.
+                e.finish_rename(true);
+                e.scroll = e.scroll.clamp(0, e.max_scroll());
                 e.layout_video();
                 e.invalidate();
             });
@@ -2187,6 +3095,54 @@ unsafe extern "system" fn editor_proc(
             run_after(hwnd, after);
             LRESULT(0)
         }
+        WM_RBUTTONUP => {
+            let (x, y) = point(lparam);
+            let path = with_state(|e| {
+                let i = e.item_at(x, y)?;
+                Some(e.entries[i].path.clone())
+            })
+            .flatten();
+            if let Some(path) = path {
+                let mut p = POINT { x, y };
+                let _ = unsafe { ClientToScreen(hwnd, &mut p) };
+                run_after(hwnd, Some(After::ItemMenu(path, p.x, p.y)));
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = i32::from((wparam.0 >> 16) as u16 as i16);
+            let mut p = POINT {
+                x: (lparam.0 & 0xffff) as u16 as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32,
+            };
+            let _ = unsafe { ScreenToClient(hwnd, &mut p) };
+            with_state(|e| {
+                if p.x < e.d(SIDEBAR_W) {
+                    e.scroll_by(-delta * e.d(ITEM_H) / 120);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_CTLCOLOREDIT => {
+            let brush = with_state(|e| e.edit_brush).flatten();
+            match brush {
+                Some(brush) => {
+                    let hdc = HDC(wparam.0 as _);
+                    unsafe {
+                        SetTextColor(hdc, COLORREF(tone(TEXT)));
+                        SetBkColor(hdc, COLORREF(tone(ROW)));
+                    }
+                    LRESULT(brush.0 as isize)
+                }
+                None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            }
+        }
+        WM_APP_RENAME => {
+            if with_state(|e| e.finish_rename(wparam.0 == 1)).is_none() {
+                let _ = unsafe { PostMessageW(Some(hwnd), msg, wparam, lparam) };
+            }
+            LRESULT(0)
+        }
         WM_MOUSELEAVE => {
             with_state(|e| {
                 e.tracking = false;
@@ -2200,7 +3156,7 @@ unsafe extern "system" fn editor_proc(
             let mut p = POINT::default();
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p);
-                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut p);
+                let _ = ScreenToClient(hwnd, &mut p);
             }
             let cursor = with_state(|e| e.cursor(p.x, p.y)).unwrap_or(IDC_ARROW);
             unsafe {
@@ -2220,7 +3176,8 @@ unsafe extern "system" fn editor_proc(
         WM_DESTROY => {
             let _ = unsafe { KillTimer(Some(hwnd), TIMER_ID) };
             let state = STATE.with(|cell| cell.borrow_mut().take());
-            if let Some(editor) = state {
+            if let Some(mut editor) = state {
+                editor.release_gdi();
                 editor.fonts.delete();
                 drop(editor);
             }
