@@ -24,9 +24,10 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFPMediaPlayer, MF_MT_MAJOR_TYPE, MFMediaType_Audio, MFMediaType_Video,
+    IMFAudioStreamVolume, IMFGetService, IMFMediaSink, IMFPMediaItem, IMFPMediaPlayer,
+    MF_MT_MAJOR_TYPE, MFCreateAudioRenderer, MFMediaType_Audio, MFMediaType_Video,
     MFP_MEDIAPLAYER_STATE_PAUSED, MFP_MEDIAPLAYER_STATE_PLAYING, MFP_MEDIAPLAYER_STATE_STOPPED,
-    MFP_OPTION_NONE, MFPCreateMediaPlayer,
+    MFP_OPTION_NONE, MFPCreateMediaPlayer, MR_STREAM_VOLUME_SERVICE,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PropVariantClear, PropVariantToGUID, PropVariantToInt64,
@@ -61,7 +62,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_BORDER,
     WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
-use windows::core::{GUID, HSTRING, PCWSTR, w};
+use windows::core::{GUID, HSTRING, Interface, PCWSTR, w};
 
 use super::library::{self, Entry};
 use super::settings::{
@@ -90,6 +91,10 @@ const TIMER_MS: u32 = 30;
 const WAVE_BUCKETS: usize = 1600;
 /// Minimum time between two seeks while dragging.
 const SEEK_INTERVAL_MS: u128 = 40;
+/// How long the playhead waits for the player to reach a seek target.
+const SEEK_SETTLE_MS: u128 = 500;
+/// A reported position this close before a seek target counts as there.
+const SEEK_SETTLE_MARGIN: i64 = TICKS_PER_SECOND / 20;
 /// Set to start the editor without taking the focus (for tests).
 const BACKGROUND_ENV: &str = "CLIPIN_EDITOR_BACKGROUND";
 
@@ -284,6 +289,8 @@ pub fn open(path: Option<&Path>, folder: &Path, dark: bool) -> Result<()> {
         status: None,
         last_export: Vec::new(),
         pending_seek: None,
+        seek_target: None,
+        scrubbing: false,
         last_seek: Instant::now(),
         events_tx,
         events_rx,
@@ -581,6 +588,11 @@ struct Editor {
     status: Option<Status>,
     last_export: Vec<PathBuf>,
     pending_seek: Option<i64>,
+    /// The last seek while playing and when it was made: until the player
+    /// reports a position near it, the playhead keeps the target.
+    seek_target: Option<(i64, Instant)>,
+    /// Playback paused while the playhead is dragged, to resume on release.
+    scrubbing: bool,
     last_seek: Instant,
     events_tx: Sender<Event>,
     events_rx: Receiver<Event>,
@@ -725,7 +737,7 @@ impl Editor {
         }
     }
 
-    /// Plays the checked tracks in the preview (reloads the player).
+    /// Recreates the player, keeping the position and playback.
     fn reload_player(&mut self) {
         let position = self.position;
         let playing = self.playing;
@@ -741,6 +753,7 @@ impl Editor {
     // --- playback ------------------------------------------------------------
 
     fn toggle_play(&mut self) {
+        self.scrubbing = false;
         let end = self.duration();
         let frame = self.clip.as_ref().map_or(1, |c| c.frame);
         let Some(player) = &mut self.player else {
@@ -779,6 +792,7 @@ impl Editor {
             player.seek(t);
         }
         self.pending_seek = None;
+        self.seek_target = self.playing.then(|| (t, Instant::now()));
         self.last_seek = Instant::now();
     }
 
@@ -825,6 +839,15 @@ impl Editor {
         let mut changed = false;
         if let Some(t) = player.position() {
             let t = t.clamp(0, duration);
+            // Right after a seek the player still reports the old position
+            // for a moment: keep the playhead on the target meanwhile.
+            if let Some((target, at)) = self.seek_target {
+                let settled = (target - SEEK_SETTLE_MARGIN..target + TICKS_PER_SECOND).contains(&t);
+                if !settled && at.elapsed().as_millis() < SEEK_SETTLE_MS {
+                    return;
+                }
+                self.seek_target = None;
+            }
             if t != self.position {
                 self.position = t;
                 changed = true;
@@ -850,7 +873,12 @@ impl Editor {
         clip.tracks[index].enabled = !clip.tracks[index].enabled;
         let after = preview_tracks(&clip.tracks);
         if before != after {
-            self.reload_player();
+            // Switch the tracks in the running player; a new one only when it
+            // cannot (it interrupts playback).
+            let switched = self.player.as_mut().is_some_and(|p| p.set_audio(&after));
+            if !switched {
+                self.reload_player();
+            }
         }
         self.invalidate();
     }
@@ -1128,10 +1156,9 @@ impl Editor {
             Hit::StartHandle => self.drag = Some(Drag::Start),
             Hit::EndHandle => self.drag = Some(Drag::End),
             Hit::Timeline => {
+                // A click jumps there and keeps playing; dragging pauses until
+                // the release (see `on_mouse_move`).
                 self.drag = Some(Drag::Playhead);
-                if self.playing {
-                    self.toggle_play();
-                }
                 let t = self.x_to_time(&tl, x);
                 self.position = t;
                 self.pending_seek = Some(t);
@@ -1159,7 +1186,14 @@ impl Editor {
             let tl = self.layout().timeline;
             let t = self.x_to_time(&tl, x);
             match drag {
-                Drag::Playhead => {}
+                Drag::Playhead => {
+                    if self.playing && !self.scrubbing && t != self.position {
+                        if let Some(player) = &mut self.player {
+                            player.pause();
+                        }
+                        self.scrubbing = true;
+                    }
+                }
                 Drag::Start => self.set_start(t),
                 Drag::End => self.set_end(t),
             }
@@ -1189,6 +1223,11 @@ impl Editor {
         }
         if self.drag.take().is_some() {
             self.flush_seek(true);
+            if std::mem::take(&mut self.scrubbing)
+                && let Some(player) = &mut self.player
+            {
+                player.play();
+            }
             self.invalidate();
             return After::Nothing;
         }
@@ -2827,9 +2866,40 @@ fn preview_tracks(tracks: &[Track]) -> Vec<usize> {
 // ---------------------------------------------------------------------------
 // Preview player
 
+/// Gives every audio stream its own audio renderer and plays them all, so
+/// tracks are switched by volume and stay in sync. Returns the renderers
+/// in file order.
+fn attach_renderers(item: &IMFPMediaItem, streams: &[u32]) -> Result<Vec<IMFMediaSink>> {
+    let mut renderers = Vec::new();
+    for &stream in streams {
+        let renderer = unsafe { MFCreateAudioRenderer(None) }.context("MFCreateAudioRenderer")?;
+        let sink = unsafe { renderer.GetStreamSinkByIndex(0) }.context("no stream sink")?;
+        unsafe { item.SetStreamSink(stream, &sink) }.context("SetStreamSink")?;
+        unsafe { item.SetStreamSelection(stream, true) }.context("SetStreamSelection")?;
+        renderers.push(renderer);
+    }
+    Ok(renderers)
+}
+
+/// Selects the audio streams of `audio` (indices in file order) for playback.
+fn select_audio(item: &IMFPMediaItem, streams: &[u32], audio: &[usize]) {
+    for (i, &stream) in streams.iter().enumerate() {
+        let _ = unsafe { item.SetStreamSelection(stream, audio.contains(&i)) };
+    }
+}
+
 /// MFPlay without a callback: its state is polled.
 struct Player {
     player: IMFPMediaPlayer,
+    /// One audio renderer per audio stream (file order), so each track can
+    /// be heard or silenced while playing. Empty when they could not be
+    /// made: then only the wanted streams are selected.
+    renderers: Vec<IMFMediaSink>,
+    /// Per audio track (file order): heard or silenced.
+    audible: Vec<bool>,
+    /// The renderers' volumes still have to be set (they can only be once
+    /// the renderers are running).
+    volumes_pending: bool,
     /// The media item is set and the first frame shown.
     ready: bool,
     /// A seek to do once the item is ready.
@@ -2837,6 +2907,8 @@ struct Player {
     seen_playing: bool,
     /// Started muted to reach the paused state (see `poll`).
     priming: bool,
+    /// Play was asked before the item was ready.
+    play_when_ready: bool,
     muted: bool,
 }
 
@@ -2885,24 +2957,38 @@ impl Player {
         if video_stream.is_some_and(|v| audio_streams.iter().all(|&a| a < v)) {
             audio_streams.reverse();
         }
-        for (i, &stream) in audio_streams.iter().enumerate() {
-            let _ = unsafe { item.SetStreamSelection(stream, audio.contains(&i)) };
-        }
         // Tests stay silent.
         let muted = std::env::var_os(BACKGROUND_ENV).is_some();
+        let renderers = attach_renderers(&item, &audio_streams).unwrap_or_else(|e| {
+            log_warn!("editor preview: one renderer per track failed: {e:#}");
+            Vec::new()
+        });
+        if renderers.is_empty() {
+            select_audio(&item, &audio_streams, audio);
+        }
+        let audible = (0..audio_streams.len())
+            .map(|i| audio.contains(&i))
+            .collect();
         unsafe { player.SetMediaItem(&item) }.context("the preview cannot play the clip")?;
         Ok(Self {
             player,
+            renderers,
+            audible,
+            volumes_pending: true,
             ready: false,
             deferred_seek: None,
             seen_playing: false,
             priming: false,
+            play_when_ready: false,
             muted,
         })
     }
 
     /// Finishes the asynchronous setup: pause on the first frame.
     fn poll(&mut self) {
+        if self.volumes_pending && self.ready {
+            self.volumes_pending = !self.apply_volumes();
+        }
         if self.ready {
             return;
         }
@@ -2931,8 +3017,45 @@ impl Player {
         }
         self.ready = true;
         let _ = unsafe { self.player.SetMute(self.muted) };
+        self.volumes_pending = !self.apply_volumes();
         let t = self.deferred_seek.take().unwrap_or(0);
         self.seek(t);
+        if std::mem::take(&mut self.play_when_ready) {
+            self.play();
+        }
+    }
+
+    /// Hears the audio tracks of `audio` (indices in file order) and silences
+    /// the others, without interrupting playback. Returns false when that
+    /// needs a new player.
+    fn set_audio(&mut self, audio: &[usize]) -> bool {
+        if self.renderers.is_empty() {
+            return false;
+        }
+        for (i, audible) in self.audible.iter_mut().enumerate() {
+            *audible = audio.contains(&i);
+        }
+        self.volumes_pending = !self.ready || !self.apply_volumes();
+        true
+    }
+
+    /// Sets each renderer's volume; false if a renderer is not ready yet.
+    fn apply_volumes(&self) -> bool {
+        let mut done = true;
+        for (renderer, &audible) in self.renderers.iter().zip(&self.audible) {
+            let level = if audible { 1.0 } else { 0.0 };
+            let set = renderer
+                .cast::<IMFGetService>()
+                .and_then(|s| unsafe {
+                    s.GetService::<IMFAudioStreamVolume>(&MR_STREAM_VOLUME_SERVICE)
+                })
+                .and_then(|volume| {
+                    let channels = unsafe { volume.GetChannelCount() }?;
+                    unsafe { volume.SetAllVolumes(&vec![level; channels as usize]) }
+                });
+            done &= set.is_ok();
+        }
+        done
     }
 
     fn seek(&mut self, t: i64) {
@@ -2955,10 +3078,13 @@ impl Player {
         if self.ready {
             self.seen_playing = false;
             let _ = unsafe { self.player.Play() };
+        } else {
+            self.play_when_ready = true;
         }
     }
 
     fn pause(&mut self) {
+        self.play_when_ready = false;
         let _ = unsafe { self.player.Pause() };
     }
 
