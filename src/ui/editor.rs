@@ -24,9 +24,9 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFPMediaPlayer, MF_MT_MAJOR_TYPE, MFMediaType_Audio, MFP_MEDIAPLAYER_STATE_PAUSED,
-    MFP_MEDIAPLAYER_STATE_PLAYING, MFP_MEDIAPLAYER_STATE_STOPPED, MFP_OPTION_NONE,
-    MFPCreateMediaPlayer,
+    IMFPMediaPlayer, MF_MT_MAJOR_TYPE, MFMediaType_Audio, MFMediaType_Video,
+    MFP_MEDIAPLAYER_STATE_PAUSED, MFP_MEDIAPLAYER_STATE_PLAYING, MFP_MEDIAPLAYER_STATE_STOPPED,
+    MFP_OPTION_NONE, MFPCreateMediaPlayer,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PropVariantClear, PropVariantToGUID, PropVariantToInt64,
@@ -116,6 +116,8 @@ const THUMB_H: i32 = 54;
 /// How often the clips folder is read again.
 const SCAN_INTERVAL_MS: u128 = 2000;
 
+/// Name the recorder gives the track that mixes all audio sources.
+const MIX_TRACK: &str = "Mix";
 const GLYPH_PLAY: &str = "\u{E768}";
 const GLYPH_PAUSE: &str = "\u{E769}";
 const GLYPH_PREVIOUS: &str = "\u{E892}";
@@ -710,8 +712,8 @@ impl Editor {
         if clip.media.video.is_none() {
             return;
         }
-        let audio = clip.tracks.iter().position(|t| t.enabled);
-        match Player::new(self.video, &clip.path, audio) {
+        let audio = preview_tracks(&clip.tracks);
+        match Player::new(self.video, &clip.path, &audio) {
             Ok(player) => self.player = Some(player),
             Err(e) => {
                 log_error!("editor preview: {e:#}");
@@ -723,7 +725,7 @@ impl Editor {
         }
     }
 
-    /// Plays the first checked track in the preview (reloads the player).
+    /// Plays the checked tracks in the preview (reloads the player).
     fn reload_player(&mut self) {
         let position = self.position;
         let playing = self.playing;
@@ -844,9 +846,9 @@ impl Editor {
         if index >= clip.tracks.len() {
             return;
         }
-        let before = clip.tracks.iter().position(|t| t.enabled);
+        let before = preview_tracks(&clip.tracks);
         clip.tracks[index].enabled = !clip.tracks[index].enabled;
-        let after = clip.tracks.iter().position(|t| t.enabled);
+        let after = preview_tracks(&clip.tracks);
         if before != after {
             self.reload_player();
         }
@@ -2811,6 +2813,17 @@ fn pick_clip(owner: HWND, folder: Option<&Path>) -> Result<Option<PathBuf>> {
     }
 }
 
+/// The audio tracks the preview plays, to sound like the export: the "Mix"
+/// track alone when it is checked (it already holds the other sources), or
+/// else every checked track together.
+fn preview_tracks(tracks: &[Track]) -> Vec<usize> {
+    let checked = tracks.iter().enumerate().filter(|(_, t)| t.enabled);
+    if let Some((i, _)) = checked.clone().find(|(_, t)| t.name == MIX_TRACK) {
+        return vec![i];
+    }
+    checked.map(|(i, _)| i).collect()
+}
+
 // ---------------------------------------------------------------------------
 // Preview player
 
@@ -2828,8 +2841,8 @@ struct Player {
 }
 
 impl Player {
-    /// `audio`: index of the audio track to hear (in file order), if any.
-    fn new(video: HWND, path: &Path, audio: Option<usize>) -> Result<Self> {
+    /// `audio`: indices of the audio tracks to hear (in file order).
+    fn new(video: HWND, path: &Path, audio: &[usize]) -> Result<Self> {
         let mut player: Option<IMFPMediaPlayer> = None;
         unsafe {
             MFPCreateMediaPlayer(
@@ -2850,9 +2863,9 @@ impl Player {
             .context("the preview cannot open the clip")?;
         let item = item.context("no media item")?;
 
-        // Hear only one audio track: several would play on top of each other.
         let streams = unsafe { item.GetNumberOfStreams() }.unwrap_or(0);
-        let mut audio_index = 0;
+        let mut audio_streams = Vec::new();
+        let mut video_stream = None;
         for stream in 0..streams {
             let Ok(mut value) = (unsafe { item.GetStreamAttribute(stream, &MF_MT_MAJOR_TYPE) })
             else {
@@ -2861,9 +2874,19 @@ impl Player {
             let major = unsafe { PropVariantToGUID(&value) }.unwrap_or(GUID::zeroed());
             let _ = unsafe { PropVariantClear(&mut value) };
             if major == MFMediaType_Audio {
-                let _ = unsafe { item.SetStreamSelection(stream, Some(audio_index) == audio) };
-                audio_index += 1;
+                audio_streams.push(stream);
+            } else if major == MFMediaType_Video {
+                video_stream = Some(stream);
             }
+        }
+        // Media Foundation's MP4 source lists the tracks in reverse file
+        // order. Clip files store the video track first, so finding it after
+        // the audio streams tells that the audio order is reversed too.
+        if video_stream.is_some_and(|v| audio_streams.iter().all(|&a| a < v)) {
+            audio_streams.reverse();
+        }
+        for (i, &stream) in audio_streams.iter().enumerate() {
+            let _ = unsafe { item.SetStreamSelection(stream, audio.contains(&i)) };
         }
         // Tests stay silent.
         let muted = std::env::var_os(BACKGROUND_ENV).is_some();
@@ -3240,5 +3263,25 @@ mod tests {
         assert_eq!(format_time(TICKS_PER_SECOND * 75 + 1_234_567), "1:15.123");
         assert_eq!(format_time(TICKS_PER_SECOND * 3725), "1:02:05.000");
         assert_eq!(format_short(65.0), "1:05");
+    }
+
+    #[test]
+    fn preview_plays_the_mix_or_every_checked_track() {
+        let tracks = |list: &[(&str, bool)]| -> Vec<Track> {
+            list.iter()
+                .map(|&(name, enabled)| Track {
+                    name: name.into(),
+                    enabled,
+                    peaks: Vec::new(),
+                })
+                .collect()
+        };
+        let all = [("Mix", true), ("System audio", true), ("Mic", true)];
+        assert_eq!(preview_tracks(&tracks(&all)), [0]);
+        let no_mix = [("Mix", false), ("System audio", true), ("Mic", true)];
+        assert_eq!(preview_tracks(&tracks(&no_mix)), [1, 2]);
+        let none = [("Mix", false), ("System audio", false)];
+        assert!(preview_tracks(&tracks(&none)).is_empty());
+        assert_eq!(preview_tracks(&tracks(&[("Game", true)])), [0]);
     }
 }

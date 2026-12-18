@@ -104,7 +104,8 @@ audio file per track) and never replace it.
 
 Other keys: `Space` play/pause, `Left`/`Right` one frame, `Shift` with an
 arrow one second, `M` next format, `Ctrl+O` open another clip, `Esc` close.
-The preview plays the first ticked track.
+The preview plays the Mix track when it is ticked (it already holds every
+source), otherwise all the ticked tracks together.
 
 ### Audio tracks
 
