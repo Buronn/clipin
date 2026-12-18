@@ -27,6 +27,8 @@ pub struct Config {
     pub hotkey: String,
     /// Folder where clips are written.
     pub output_dir: PathBuf,
+    /// Play a short chime when a clip is saved (or fails to save).
+    pub save_sound: bool,
     pub start_with_windows: bool,
     /// Look for a new release on GitHub once a day.
     pub check_updates: bool,
@@ -120,6 +122,7 @@ impl Default for Config {
             buffer_seconds: 30,
             hotkey: DEFAULT_HOTKEY.into(),
             output_dir: default_output_dir(),
+            save_sound: true,
             start_with_windows: false,
             check_updates: true,
             theme: "system".into(),

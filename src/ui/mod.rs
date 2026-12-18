@@ -11,6 +11,7 @@ pub mod editor;
 mod icon;
 mod library;
 mod settings;
+mod sound;
 mod theme;
 mod tray;
 mod util;
@@ -320,6 +321,7 @@ impl App {
             return;
         }
         let Some(engine) = &self.engine else {
+            self.chime(sound::Chime::Failed);
             self.tray
                 .notify("Nothing to save", "Recording is not running.", true);
             return;
@@ -350,6 +352,12 @@ impl App {
         }
     }
 
+    fn chime(&self, chime: sound::Chime) {
+        if self.config.save_sound {
+            sound::play(chime);
+        }
+    }
+
     fn on_clip_saved(&mut self) {
         while let Ok(result) = self.saved_rx.try_recv() {
             self.saving = false;
@@ -360,6 +368,7 @@ impl App {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
+                    self.chime(sound::Chime::Saved);
                     self.balloon = BalloonAction::EditClip;
                     self.tray.notify(
                         "Clip saved",
@@ -374,6 +383,7 @@ impl App {
                 }
                 Err(e) => {
                     log_error!("saving the clip failed: {e}");
+                    self.chime(sound::Chime::Failed);
                     self.tray.notify("Could not save the clip", &e, true);
                 }
             }

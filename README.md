@@ -24,7 +24,9 @@ Foundation, WASAPI): no `ffmpeg.exe`, no external processes.
 - Configurable replay length, resolution (downscaling on the GPU), frame
   rate, bitrates, monitor and capture method.
 - Global hotkey (default `Alt+F10`), tray icon with menu, notification when a
-  clip is saved (click it to edit the clip).
+  clip is saved (click it to edit the clip) and a short chime, which is
+  heard even in full-screen games where Windows hides notifications (it can be
+  turned off in the settings).
 - Built-in clip editor, in the spirit of LosslessCut: frame-exact trimming
   that re-encodes only the frames up to the next keyframe (at most about a
   second) and copies the rest, a waveform per audio track, and export to

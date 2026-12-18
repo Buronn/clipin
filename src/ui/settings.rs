@@ -522,6 +522,7 @@ struct Controls {
     hotkey: HWND,
     output: HWND,
     autostart: HWND,
+    save_sound: HWND,
     theme: HWND,
     video_list: HWND,
     method: HWND,
@@ -1100,6 +1101,12 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
         0,
     )?;
     b.button("Browse...", slot.x(84), slot.y(FIELD_H + 2), 84, ID_BROWSE)?;
+    let slot = b.row(
+        "Sound when a clip is saved",
+        "A short chime, heard even in full-screen games that hide notifications.",
+        TOGGLE_W + 44,
+    );
+    let save_sound = b.toggle(&slot, config.save_sound)?;
     b.section("Startup");
     let slot = b.row(
         "Start with Windows",
@@ -1416,6 +1423,7 @@ fn build(hwnd: HWND, instance: HINSTANCE, dpi: u32, input: Input) -> Result<Sett
             hotkey,
             output,
             autostart,
+            save_sound,
             theme,
             video_list,
             method,
@@ -2525,6 +2533,7 @@ impl Settings {
         })?;
         config.output_dir = output;
         config.start_with_windows = toggle_on(self.c.autostart);
+        config.save_sound = toggle_on(self.c.save_sound);
 
         match self.video_items.get(self.video_selected) {
             Some(VideoItem {
